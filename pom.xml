@@ -24,7 +24,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <sshj.version>0.50.0</sshj.version>
         <bouncycastle.version>1.87</bouncycastle.version>
-        <slf4j.version>2.0.17</slf4j.version>
+        <slf4j.version>2.0.20</slf4j.version>
         <junit.version>5.11.4</junit.version>
         <main.class>rtulab.RtuLabCli</main.class>
     </properties>
