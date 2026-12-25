@@ -1,0 +1,12 @@
+target/
+.rtu-lab/
+*.local.env
+credentials*
+known_hosts
+*.log
+*.lock
+*.pem
+*.key
+.idea/
+.vscode/
+.cursor/
