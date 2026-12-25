@@ -1,14 +1,13 @@
-package rtulab;
+package devicesshguard;
 
-import rtulab.config.RtuEnv;
-import rtulab.presets.IpSecCheck;
-import rtulab.safety.AuditLog;
-import rtulab.safety.PolicyViolation;
-import rtulab.safety.SafetyConfig;
-import rtulab.safety.SafetyGate;
-import rtulab.ssh.DeviceTarget;
-import rtulab.ssh.ExecResult;
-import rtulab.ssh.SshSession;
+import devicesshguard.config.DeviceEnv;
+import devicesshguard.safety.AuditLog;
+import devicesshguard.safety.PolicyViolation;
+import devicesshguard.safety.SafetyConfig;
+import devicesshguard.safety.SafetyGate;
+import devicesshguard.ssh.DeviceTarget;
+import devicesshguard.ssh.ExecResult;
+import devicesshguard.ssh.SshSession;
 
 import java.io.IOException;
 import java.io.PrintStream;
@@ -20,24 +19,23 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Guarded SSH command line for embedded Linux devices such as RTUs and gateways.
+ * Safer SSH commands and file uploads for embedded Linux devices.
  *
  * <pre>
- * rtu-lab-cli probe
- * rtu-lab-cli exec -- "whoami; hostname"
- * rtu-lab-cli exec --sudo --timeout 60 -- "ipsec statusall"
- * rtu-lab-cli preset check-ipsec
- * rtu-lab-cli upload --local file.deb --remote /tmp/x.deb
- * rtu-lab-cli download --remote /etc/ipsec.conf --local ./ipsec.conf.out
+ * device-ssh-guard probe
+ * device-ssh-guard exec -- "whoami; hostname"
+ * device-ssh-guard exec --sudo --timeout 60 -- "dmesg"
+ * device-ssh-guard upload --local file.deb --remote /tmp/x.deb
+ * device-ssh-guard download --remote /etc/os-release --local os-release.txt
  * </pre>
  */
-public final class RtuLabCli {
+public final class DeviceSshGuard {
 
     public static final int EXIT_CONNECT = 2;
     /** The safety policy refused the operation; nothing was sent to the device. */
     public static final int EXIT_POLICY = 3;
 
-    private RtuLabCli() {
+    private DeviceSshGuard() {
     }
 
     public static void main(String[] args) {
@@ -58,11 +56,11 @@ public final class RtuLabCli {
                 usage(out);
                 return 0;
             }
-            RtuEnv env = RtuEnv.load(opt.repoRoot, opt.envFile, processEnv());
+            DeviceEnv env = DeviceEnv.load(opt.repoRoot, opt.envFile, processEnv());
             SafetyConfig cfg = env.safety().withExtraAllow(opt.allowWrite);
-            Path logDir = env.repoRoot().resolve(".rtu-lab/logs");
-            SafetyGate gate = new SafetyGate(cfg, new AuditLog(logDir.resolve("rtu-lab-audit.log")),
-                    Path.of(System.getProperty("user.home"), ".rtu-lab", "locks"),
+            Path logDir = env.repoRoot().resolve(".device-ssh-guard/logs");
+            SafetyGate gate = new SafetyGate(cfg, new AuditLog(logDir.resolve("audit.log")),
+                    Path.of(System.getProperty("user.home"), ".device-ssh-guard", "locks"),
                     env.target().host(), env.target().port(), err);
             if (offlineCheck(opt, gate, out)) {
                 return 0;
@@ -81,7 +79,7 @@ public final class RtuLabCli {
             usage(err);
             return EXIT_CONNECT;
         } catch (IOException e) {
-            err.println("RTU SSH failed: " + e.getMessage());
+            err.println("SSH failed: " + e.getMessage());
             return EXIT_CONNECT;
         }
     }
@@ -150,7 +148,6 @@ public final class RtuLabCli {
                 }
                 yield r.exitCode();
             }
-            case "preset" -> runPreset(opt, session, target, out, err);
             case "upload" -> {
                 if (opt.local == null || opt.remote == null) {
                     err.println("upload requires --local and --remote");
@@ -200,30 +197,8 @@ public final class RtuLabCli {
         };
     }
 
-    private static int runPreset(
-            CliOptions opt,
-            SshSession session,
-            DeviceTarget target,
-            PrintStream out,
-            PrintStream err
-    ) throws IOException {
-        String name = opt.preset == null ? "" : opt.preset.toLowerCase(Locale.ROOT);
-        if (!"check-ipsec".equals(name)) {
-            err.println("Unknown preset: " + opt.preset + " (supported: check-ipsec)");
-            return EXIT_CONNECT;
-        }
-        ExecResult r = session.execTrusted(IpSecCheck.remoteScript(), true, Math.max(opt.timeoutSec, 45));
-        printBanner(out, target.host(), r.exitCode());
-        int summary = IpSecCheck.summarize(r, out);
-        if (!r.stderr().isBlank()) {
-            out.println("=== STDERR ===");
-            out.print(r.stderr());
-        }
-        return summary == 0 ? 0 : 1;
-    }
-
     static void printBanner(PrintStream out, String host, int exit) {
-        out.println("=== RTU " + host + " exit=" + exit + " ===");
+        out.println("=== " + host + " exit=" + exit + " ===");
     }
 
     static void printResult(PrintStream out, String host, ExecResult r) {
@@ -255,27 +230,27 @@ public final class RtuLabCli {
 
     static void usage(PrintStream out) {
         out.println("""
-                RTU lab SSH CLI. Credentials: .rtu-lab/secrets/rtu-<host>.local.env
+                device-ssh-guard: safer SSH commands and file uploads for embedded Linux devices
+                Settings: .device-ssh-guard/secrets/<host>.local.env
 
                 Usage:
-                  rtu-lab-cli probe
-                  rtu-lab-cli exec [--sudo] [--timeout SEC] -- <command>
-                  rtu-lab-cli preset check-ipsec
-                  rtu-lab-cli remove --remote <path>
-                  rtu-lab-cli service restart <name> --confirm-service
-                  rtu-lab-cli reboot --confirm-reboot
-                  rtu-lab-cli upload --local <file> --remote <path>
-                  rtu-lab-cli download --remote <path> --local <file> [--overwrite]
+                  device-ssh-guard probe
+                  device-ssh-guard exec [--sudo] [--timeout SEC] -- <command>
+                  device-ssh-guard remove --remote <path>
+                  device-ssh-guard service restart <name> --confirm-service
+                  device-ssh-guard reboot --confirm-reboot
+                  device-ssh-guard upload --local <file> --remote <path>
+                  device-ssh-guard download --remote <path> --local <file> [--overwrite]
 
                 Global:
-                  --repo-root DIR   repo root (secret paths)
+                  --repo-root DIR   folder that holds .device-ssh-guard (default: current)
                   --env FILE        override .local.env
                   --accept-new      store a host key you have checked (default: refuse)
                   --trust-changed   accept changed host keys (default off)
 
-                Safety (see docs/SAFETY.md): exec only accepts read-only commands. Writes are limited to /tmp and small files in the home folder (RTU_HOME_DIR).
+                Safety (see docs/SAFETY.md): exec only accepts read-only commands. Writes are limited to /tmp and small files in the home folder (DSG_HOME_DIR).
                   --dry-run             run the offline safety checks only, send nothing
-                  --allow-write DIR     also allow DIR under /data for this command (e.g. /data/example-agent)
+                  --allow-write DIR     also allow DIR under /data for this command (e.g. /data/my-app)
                   --confirm-reboot      required by reboot
                   --confirm-service     required by service restart
                 Exit codes: 2 = connection/usage, 3 = refused by the safety policy
@@ -284,7 +259,6 @@ public final class RtuLabCli {
 
     static final class CliOptions {
         String command;
-        String preset;
         String remoteCommand;
         boolean sudo;
         int timeoutSec = 60;
@@ -387,15 +361,9 @@ public final class RtuLabCli {
                 return o;
             }
             if (positional.isEmpty()) {
-                throw new IllegalArgumentException("Missing command (probe|exec|preset|upload|download|remove|service|reboot).");
+                throw new IllegalArgumentException("Missing command (probe|exec|upload|download|remove|service|reboot).");
             }
             o.command = positional.get(0).toLowerCase(Locale.ROOT);
-            if ("preset".equals(o.command)) {
-                if (positional.size() < 2) {
-                    throw new IllegalArgumentException("preset requires a name (check-ipsec).");
-                }
-                o.preset = positional.get(1);
-            }
             if ("service".equals(o.command)) {
                 if (positional.size() != 3 || !"restart".equals(positional.get(1))) {
                     throw new IllegalArgumentException("use: service restart <name> --confirm-service");

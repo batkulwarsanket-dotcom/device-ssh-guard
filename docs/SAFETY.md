@@ -17,7 +17,7 @@ wc, which, whoami, zcat
 - `/dev` is blocked. Only a short list of `/proc` and `/sys` files can be read.
 
 ## Changes
-1. `upload` and `remove` are limited to `/tmp` and `RTU_HOME_DIR`. `--allow-write /data/<folder>` opens one more
+1. `upload` and `remove` are limited to `/tmp` and `DSG_HOME_DIR`. `--allow-write /data/<folder>` opens one more
    folder for one command.
 2. The real folder is resolved on the device. A path that is itself a link is refused.
 3. Before a flash write, the overlay must be mounted `rw`, with no read-only remounts, no I/O errors and at most
@@ -31,14 +31,14 @@ wc, which, whoami, zcat
 ## Settings
 | Key | Default | Maximum |
 |---|---|---|
-| `RTU_HOME_DIR` | `/home/operator` | |
-| `RTU_OVERLAY_MOUNT` | `/` | |
-| `RTU_WRITE_ROOTS` | `/tmp` and `RTU_HOME_DIR` | system folders are refused |
-| `RTU_HOME_MAX_BYTES` | 1 MB | 16 MB |
-| `RTU_TMP_MAX_BYTES` | 128 MB | 1 GB |
-| `RTU_MAX_IO_ERRORS` | 0 | 10 |
-| `RTU_MAX_CQE` | 20 | 1000 |
-| `RTU_COOLDOWN_SEC` | 5 | 3600 |
+| `DSG_HOME_DIR` | `/home/operator` | |
+| `DSG_OVERLAY_MOUNT` | `/` | |
+| `DSG_WRITE_ROOTS` | `/tmp` and `DSG_HOME_DIR` | system folders are refused |
+| `DSG_HOME_MAX_BYTES` | 1 MB | 16 MB |
+| `DSG_TMP_MAX_BYTES` | 128 MB | 1 GB |
+| `DSG_MAX_IO_ERRORS` | 0 | 10 |
+| `DSG_MAX_CQE` | 20 | 1000 |
+| `DSG_COOLDOWN_SEC` | 5 | 3600 |
 
 ## Known limits
 - `exec` checks paths as typed. It can read through a link, for example from `/tmp/x` to a device file.
@@ -49,5 +49,5 @@ wc, which, whoami, zcat
 - The lock covers one user on one computer. The same device under two names has two locks.
 - Time limits are enforced on the device only if it has a compatible `timeout` program. Otherwise a command may keep
   running after the tool gives up, and the tool says so.
-- If the device loses power during an upload, a hidden `.rtulab-*.part` file can remain.
+- If the device loses power during an upload, a hidden `.dsg-*.part` file can remain.
 - Other SSH tools and services on the device are not covered.

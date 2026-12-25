@@ -1,11 +1,11 @@
-# rtu-lab-cli
+# device-ssh-guard
 
-A guarded SSH command line for embedded Linux devices such as RTUs and industrial gateways.
+Safer SSH commands and file uploads for embedded Linux devices.
 
 Many field devices run from flash storage that wears out. One careless upload can fill or damage a
 partition. This tool checks each command and upload before it reaches the device.
 
-**Status:** test version (0.1.0). It passes automated tests against a temporary SSH server but has **not yet been
+**Status:** test version (0.2.0). It passes automated tests against a temporary SSH server but has **not yet been
 tried on real devices**. Use it only on lab devices that you can recover.
 
 ## What it does
@@ -24,7 +24,7 @@ See [docs/SAFETY.md](docs/SAFETY.md).
 ## Download
 
 Get the JAR and its `.sha256` file from the
-[releases page](https://github.com/batkulwarsanket-dotcom/rtu-lab-cli/releases). Running it requires Java 21.
+[releases page](https://github.com/batkulwarsanket-dotcom/device-ssh-guard/releases). Running it requires Java 21.
 
 ## Build
 
@@ -38,26 +38,25 @@ On Linux, `scripts/integration-test.sh` tests the JAR against a temporary local 
 
 ## Configure
 
-Copy `examples/device.env.example` to `.rtu-lab/secrets/rtu-<host>.local.env` and edit it.
-Set `RTU_HOST` so the tool can find that file, or pass the file with `--env`.
+Copy `examples/device.env.example` to `.device-ssh-guard/secrets/<host>.local.env` and edit it.
+Set `DSG_HOST` so the tool can find that file, or pass the file with `--env`.
 
 ## Use
 
 ```sh
-export RTU_HOST=192.0.2.10
-java -jar target/rtu-lab-cli.jar probe                 # first time: shows the host key fingerprint
-java -jar target/rtu-lab-cli.jar --accept-new probe    # after you have checked it
-java -jar target/rtu-lab-cli.jar exec -- "df -h /tmp"
-java -jar target/rtu-lab-cli.jar upload --local app.jar --remote /tmp/app.jar --dry-run
-java -jar target/rtu-lab-cli.jar upload --local app.jar --remote /tmp/app.jar
-java -jar target/rtu-lab-cli.jar download --remote /etc/os-release --local os-release.txt
-java -jar target/rtu-lab-cli.jar remove --remote /tmp/app.jar
-java -jar target/rtu-lab-cli.jar service restart my-app --confirm-service
-java -jar target/rtu-lab-cli.jar reboot --confirm-reboot
-java -jar target/rtu-lab-cli.jar preset check-ipsec
+export DSG_HOST=192.0.2.10
+java -jar target/device-ssh-guard.jar probe                 # first time: shows the host key fingerprint
+java -jar target/device-ssh-guard.jar --accept-new probe    # after you have checked it
+java -jar target/device-ssh-guard.jar exec -- "df -h /tmp"
+java -jar target/device-ssh-guard.jar upload --local app.jar --remote /tmp/app.jar --dry-run
+java -jar target/device-ssh-guard.jar upload --local app.jar --remote /tmp/app.jar
+java -jar target/device-ssh-guard.jar download --remote /etc/os-release --local os-release.txt
+java -jar target/device-ssh-guard.jar remove --remote /tmp/app.jar
+java -jar target/device-ssh-guard.jar service restart my-app --confirm-service
+java -jar target/device-ssh-guard.jar reboot --confirm-reboot
 ```
 
-In PowerShell, set the host with `$env:RTU_HOST = "192.0.2.10"`.
+In PowerShell, set the host with `$env:DSG_HOST = "192.0.2.10"`.
 In Git Bash, set `MSYS_NO_PATHCONV=1` so remote paths are not rewritten.
 
 Unknown and changed host keys are refused. `--accept-new` stores a new key, and `--trust-changed` replaces

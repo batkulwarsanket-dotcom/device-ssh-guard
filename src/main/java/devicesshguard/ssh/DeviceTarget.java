@@ -1,4 +1,4 @@
-package rtulab.ssh;
+package devicesshguard.ssh;
 
 import java.nio.file.Path;
 
@@ -9,7 +9,6 @@ public record DeviceTarget(
         String user,
         boolean keyAuth,
         Path privateKeyPath,
-        boolean useSudo,
-        String stagingDir
+        boolean useSudo
 ) {
 }

@@ -1,6 +1,6 @@
-package rtulab.safety;
+package devicesshguard.safety;
 
-import rtulab.ssh.ExecResult;
+import devicesshguard.ssh.ExecResult;
 
 import java.util.HashMap;
 import java.util.Map;

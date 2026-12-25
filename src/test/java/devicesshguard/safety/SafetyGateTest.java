@@ -1,9 +1,9 @@
-package rtulab.safety;
+package devicesshguard.safety;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import rtulab.ssh.ExecResult;
+import devicesshguard.ssh.ExecResult;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -53,10 +53,10 @@ class SafetyGateTest {
 
     @Test
     void commandTextNeverReachesTheAuditLog() throws Exception {
-        assertThrows(PolicyViolation.class, () -> gate.precheckExec("unknown-tool --login hunter2"));
+        assertThrows(PolicyViolation.class, () -> gate.precheckExec("unknown-tool --login dummy-password-for-test"));
         String log = Files.readString(auditFile);
         assertTrue(log.contains("REFUSE"));
-        assertFalse(log.contains("hunter2"));
+        assertFalse(log.contains("dummy-password-for-test"));
     }
 
     @Test

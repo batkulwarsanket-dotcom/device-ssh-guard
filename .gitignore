@@ -1,5 +1,5 @@
 target/
-.rtu-lab/
+.device-ssh-guard/
 *.local.env
 credentials*
 known_hosts

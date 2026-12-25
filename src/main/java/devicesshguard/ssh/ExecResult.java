@@ -1,4 +1,4 @@
-package rtulab.ssh;
+package devicesshguard.ssh;
 
 /** Outcome of one remote command. {@code truncated} means the output was longer than was kept. */
 public record ExecResult(int exitCode, String stdout, String stderr, boolean truncated) {

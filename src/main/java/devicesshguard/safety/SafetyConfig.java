@@ -1,4 +1,4 @@
-package rtulab.safety;
+package devicesshguard.safety;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -24,7 +24,7 @@ public record SafetyConfig(
     public static final String DEFAULT_OVERLAY_MOUNT = "/";
     public static final String TMP = "/tmp";
 
-    /** Roots that configuration may never open, whatever RTU_WRITE_ROOTS says. */
+    /** Roots that configuration may never open, whatever DSG_WRITE_ROOTS says. */
     private static final List<String> FORBIDDEN_ROOT_PREFIXES = List.of(
             "/etc", "/usr", "/var", "/media", "/boot", "/lib", "/lib64", "/bin", "/sbin", "/opt",
             "/root", "/dev", "/proc", "/sys", "/run", "/mnt", "/srv", "/data");
@@ -32,11 +32,11 @@ public record SafetyConfig(
     public SafetyConfig {
         writeRoots = List.copyOf(writeRoots);
         extraAllow = List.copyOf(extraAllow);
-        ceiling("RTU_HOME_MAX_BYTES", homeMaxBytes, 16L * 1024 * 1024);
-        ceiling("RTU_TMP_MAX_BYTES", tmpMaxBytes, 1024L * 1024 * 1024);
-        ceiling("RTU_MAX_IO_ERRORS", maxIoErrors, 10);
-        ceiling("RTU_MAX_CQE", maxCqe, 1000);
-        ceiling("RTU_COOLDOWN_SEC", cooldownSec, 3600);
+        ceiling("DSG_HOME_MAX_BYTES", homeMaxBytes, 16L * 1024 * 1024);
+        ceiling("DSG_TMP_MAX_BYTES", tmpMaxBytes, 1024L * 1024 * 1024);
+        ceiling("DSG_MAX_IO_ERRORS", maxIoErrors, 10);
+        ceiling("DSG_MAX_CQE", maxCqe, 1000);
+        ceiling("DSG_COOLDOWN_SEC", cooldownSec, 3600);
         requirePlainPath(homeDir);
         requirePlainPath(overlayMount);
         requireSafeRoot(homeDir);
@@ -55,10 +55,10 @@ public record SafetyConfig(
 
     public static SafetyConfig fromEnv(Map<String, String> v) {
         SafetyConfig d = defaults();
-        String home = path(v.get("RTU_HOME_DIR"), DEFAULT_HOME);
-        String overlay = path(v.get("RTU_OVERLAY_MOUNT"), DEFAULT_OVERLAY_MOUNT);
+        String home = path(v.get("DSG_HOME_DIR"), DEFAULT_HOME);
+        String overlay = path(v.get("DSG_OVERLAY_MOUNT"), DEFAULT_OVERLAY_MOUNT);
         List<String> roots = List.of(TMP, home);
-        String raw = v.get("RTU_WRITE_ROOTS");
+        String raw = v.get("DSG_WRITE_ROOTS");
         if (raw != null && !raw.isBlank()) {
             roots = new ArrayList<>();
             for (String p : raw.split(",")) {
@@ -67,16 +67,12 @@ public record SafetyConfig(
                 }
             }
         }
-        String removed = v.get("RTU_EXEC_EXTRA_VERBS");
-        if (removed != null && !removed.isBlank()) {
-            throw new IllegalArgumentException("RTU_EXEC_EXTRA_VERBS is not supported: the command list is fixed");
-        }
         return new SafetyConfig(roots,
-                num(v.get("RTU_HOME_MAX_BYTES"), d.homeMaxBytes),
-                num(v.get("RTU_TMP_MAX_BYTES"), d.tmpMaxBytes),
-                count(v.get("RTU_MAX_IO_ERRORS"), d.maxIoErrors),
-                count(v.get("RTU_MAX_CQE"), d.maxCqe),
-                count(v.get("RTU_COOLDOWN_SEC"), d.cooldownSec),
+                num(v.get("DSG_HOME_MAX_BYTES"), d.homeMaxBytes),
+                num(v.get("DSG_TMP_MAX_BYTES"), d.tmpMaxBytes),
+                count(v.get("DSG_MAX_IO_ERRORS"), d.maxIoErrors),
+                count(v.get("DSG_MAX_CQE"), d.maxCqe),
+                count(v.get("DSG_COOLDOWN_SEC"), d.cooldownSec),
                 List.of(), home, overlay);
     }
 
@@ -144,7 +140,7 @@ public record SafetyConfig(
     private static void requireSafeExtra(String r) {
         if (!r.startsWith("/data/") || r.length() <= "/data/".length() || r.contains("/../")) {
             throw new IllegalArgumentException(
-                    "--allow-write only accepts a folder under /data (for example /data/example-agent): " + r);
+                    "--allow-write only accepts a folder under /data (for example /data/my-app): " + r);
         }
     }
 }

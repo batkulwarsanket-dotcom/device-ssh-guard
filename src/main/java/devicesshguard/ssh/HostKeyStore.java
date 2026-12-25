@@ -1,4 +1,4 @@
-package rtulab.ssh;
+package devicesshguard.ssh;
 
 import net.schmizz.sshj.common.Buffer;
 import net.schmizz.sshj.common.KeyType;
@@ -15,13 +15,13 @@ import java.util.Base64;
 /**
  * Host key check: unknown keys need {@code acceptNew}, changed keys need {@code trustChanged}.
  */
-public final class LabKnownHosts extends OpenSSHKnownHosts {
+public final class HostKeyStore extends OpenSSHKnownHosts {
 
     private final boolean acceptNew;
     private final boolean trustChanged;
     private final PrintStream log;
 
-    public LabKnownHosts(File knownHosts, boolean acceptNew, boolean trustChanged, PrintStream log)
+    public HostKeyStore(File knownHosts, boolean acceptNew, boolean trustChanged, PrintStream log)
             throws IOException {
         super(knownHosts);
         this.acceptNew = acceptNew;

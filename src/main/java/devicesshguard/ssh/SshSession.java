@@ -1,8 +1,8 @@
-package rtulab.ssh;
+package devicesshguard.ssh;
 
-import rtulab.safety.PolicyViolation;
-import rtulab.safety.SafetyGate;
-import rtulab.safety.UploadLock;
+import devicesshguard.safety.PolicyViolation;
+import devicesshguard.safety.SafetyGate;
+import devicesshguard.safety.UploadLock;
 import net.schmizz.keepalive.KeepAliveProvider;
 import net.schmizz.sshj.DefaultConfig;
 import net.schmizz.sshj.SSHClient;
@@ -28,13 +28,13 @@ import java.util.HexFormat;
 import java.util.concurrent.TimeUnit;
 
 /**
- * One live SSH/SFTP session to an RTU. Pure Java (sshj) — no plink/ssh.exe.
+ * One live SSH/SFTP session to a device. Pure Java (sshj) — no plink/ssh.exe.
  */
 public final class SshSession implements Closeable {
 
     public static final int MAX_TIMEOUT_SEC = 3600;
     private static final int MAX_CAPTURE = 2 * 1024 * 1024;
-    private static final String DONE = "RTULAB_DONE";
+    private static final String DONE = "DSG_DONE";
 
     private final SSHClient ssh;
     private final DeviceTarget device;
@@ -65,7 +65,7 @@ public final class SshSession implements Closeable {
         }
         PrintStream err = log == null ? System.err : log;
         File kh = knownHosts.toFile();
-        LabKnownHosts.ensureFile(kh);
+        HostKeyStore.ensureFile(kh);
 
         err.println("Connecting to " + device.user() + "@" + device.host() + ":" + device.port() + " ...");
 
@@ -82,7 +82,7 @@ public final class SshSession implements Closeable {
         DefaultConfig cfg = new DefaultConfig();
         cfg.setKeepAliveProvider(KeepAliveProvider.KEEP_ALIVE);
         SSHClient client = new SSHClient(cfg);
-        client.addHostKeyVerifier(new LabKnownHosts(knownHosts, acceptNew, trustChanged, err));
+        client.addHostKeyVerifier(new HostKeyStore(knownHosts, acceptNew, trustChanged, err));
         client.setConnectTimeout(10_000);
         client.setTimeout(0);
         return client;
@@ -198,7 +198,7 @@ public final class SshSession implements Closeable {
                     }
                 }
             }
-            info.stagingFree = freeSpace(device.stagingDir());
+            info.tmpFree = freeSpace("/tmp");
             log.println("Device: " + info.summary());
         } catch (IOException e) {
             log.println("Probe failed: " + e.getMessage());
@@ -225,7 +225,7 @@ public final class SshSession implements Closeable {
         return execTrusted(command, sudo, timeoutSec);
     }
 
-    /** Runs a command written by this program itself (health check, presets). Never pass user input here. */
+    /** Runs a command written by this program itself (such as the health check). Never pass user input here. */
     public ExecResult execTrusted(String command, boolean sudo, int timeoutSec) throws IOException {
         return run(command, timeoutSec, sudo && device.useSudo() && !info.root, null, null);
     }
@@ -300,7 +300,7 @@ public final class SshSession implements Closeable {
         gate.requireReadable(resolved);
         gate.auditRead("download", resolved);
         Files.createDirectories(target.getParent());
-        Path part = Files.createTempFile(target.getParent(), ".rtulab-", ".part");
+        Path part = Files.createTempFile(target.getParent(), ".dsg-", ".part");
         try {
             ExecResult got;
             try (OutputStream out = Files.newOutputStream(part)) {
@@ -416,7 +416,7 @@ public final class SshSession implements Closeable {
     private static String uploadScript(Target t, long size, String sha) {
         byte[] rnd = new byte[12];
         new SecureRandom().nextBytes(rnd);
-        String part = "./.rtulab-" + HexFormat.of().formatHex(rnd) + ".part"; // plain characters only
+        String part = "./.dsg-" + HexFormat.of().formatHex(rnd) + ".part"; // plain characters only
         return enter(t)
                 + "umask 077\nset -C\n"                       // noclobber: never follow or reuse an existing name
                 + ": > " + part + " || exit 21\n"
@@ -486,7 +486,7 @@ public final class SshSession implements Closeable {
                 + sq(script) + "; fi\nexec sh -c " + sq(script);
         byte[] rnd = new byte[12];
         new SecureRandom().nextBytes(rnd);
-        String prompt = "[rtulab-" + HexFormat.of().formatHex(rnd) + "]";
+        String prompt = "[dsg-" + HexFormat.of().formatHex(rnd) + "]";
         String command = sudo
                 // the command's own input is /dev/null, so it can never read the sudo password
                 ? "sudo -S -p " + sq(prompt) + " -- sh -c " + sq("exec </dev/null\n" + limited)
@@ -542,7 +542,7 @@ public final class SshSession implements Closeable {
         volatile IOException failure;
 
         Capture(InputStream in, OutputStream sink, String prompt, OutputStream answer, char[] password) {
-            super("rtu-lab-output");
+            super("device-output");
             setDaemon(true);
             this.in = in;
             this.sink = sink;

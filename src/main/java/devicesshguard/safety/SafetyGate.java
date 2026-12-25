@@ -1,6 +1,6 @@
-package rtulab.safety;
+package devicesshguard.safety;
 
-import rtulab.ssh.ExecResult;
+import devicesshguard.ssh.ExecResult;
 
 import java.io.IOException;
 import java.io.PrintStream;
@@ -38,7 +38,7 @@ public final class SafetyGate {
         this.exec = new ExecPolicy(paths);
         this.audit = audit;
         String key = host.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]", "_");
-        this.lockFile = lockDir.resolve("rtu-" + key + "-" + port + ".lock");
+        this.lockFile = lockDir.resolve(key + "-" + port + ".lock");
         this.host = host;
         this.log = log == null ? System.err : log;
     }

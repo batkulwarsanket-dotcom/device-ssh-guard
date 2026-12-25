@@ -1,4 +1,4 @@
-package rtulab.ssh;
+package devicesshguard.ssh;
 
 /** Facts collected right after connect. */
 public final class DeviceInfo {
@@ -13,7 +13,7 @@ public final class DeviceInfo {
     public String uptime = "-";
     public boolean tarAvailable;
     public String checksumTool = "-";
-    public String stagingFree = "-";
+    public String tmpFree = "-";
 
     public String summary() {
         return hostname + " | " + uname + " | uid=" + uid + (root ? " (root)" : "")
@@ -32,9 +32,9 @@ public final class DeviceInfo {
                 uptime=%s
                 tar=%s
                 checksum=%s
-                staging_free=%s
+                tmp_free=%s
                 """.formatted(
                 hostname, uname, uid, root, sudoAvailable, serial, osRelease, uptime,
-                tarAvailable, checksumTool, stagingFree);
+                tarAvailable, checksumTool, tmpFree);
     }
 }

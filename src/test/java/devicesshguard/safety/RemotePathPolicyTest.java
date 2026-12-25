@@ -1,4 +1,4 @@
-package rtulab.safety;
+package devicesshguard.safety;
 
 import org.junit.jupiter.api.Test;
 
@@ -38,7 +38,7 @@ class RemotePathPolicyTest {
         assertTrue(p.checkWrite("/tmp/x.jar", 50_000_000).allowed());
         assertTrue(p.checkWrite("/home/operator/note.txt", 1000).allowed());
         for (String bad : List.of("/etc/x", "/usr/bin/example.jar", "/var/log/x", "/media/overlay/x", "/data/x",
-                "/data/example-agent/x", "/root/x", "/boot/x", "/dev/mmcblk2p5", "/proc/sys/x", "/home/other/x",
+                "/data/my-app/x", "/root/x", "/boot/x", "/dev/mmcblk0p5", "/proc/sys/x", "/home/other/x",
                 "/home/operatorvisor/x", "/tmpx/y", "/")) {
             assertFalse(p.checkWrite(bad, 10).allowed(), bad);
         }
@@ -77,17 +77,17 @@ class RemotePathPolicyTest {
     void ramVersusEmmc() {
         assertFalse(p.isOverlay("/tmp/x"));
         assertTrue(p.isOverlay("/home/operator/x"));
-        assertTrue(p.isOverlay("/data/example-agent/x"));
+        assertTrue(p.isOverlay("/data/my-app/x"));
         assertTrue(p.isOverlay("/etc/x"));
     }
 
     @Test
     void extraDataFolderOnlyWhenRequested() {
-        SafetyConfig cfg = SafetyConfig.defaults().withExtraAllow(List.of("/data/example-agent"));
+        SafetyConfig cfg = SafetyConfig.defaults().withExtraAllow(List.of("/data/my-app"));
         RemotePathPolicy q = new RemotePathPolicy(cfg);
-        assertTrue(q.checkWrite("/data/example-agent/a.jar", 10).allowed());
+        assertTrue(q.checkWrite("/data/my-app/a.jar", 10).allowed());
         assertFalse(q.checkWrite("/data/other/a", 10).allowed());
-        assertFalse(q.checkWrite("/data/example-agent2/a", 10).allowed());
+        assertFalse(q.checkWrite("/data/my-app2/a", 10).allowed());
         assertThrows(IllegalArgumentException.class, () -> SafetyConfig.defaults().withExtraAllow(List.of("/data")));
         assertThrows(IllegalArgumentException.class, () -> SafetyConfig.defaults().withExtraAllow(List.of("/etc/x")));
     }
@@ -96,15 +96,15 @@ class RemotePathPolicyTest {
     void configurationCannotOpenSystemFolders() {
         for (String root : List.of("/etc", "/usr/bin", "/var/log", "/data", "/", "/home", "/media/overlay")) {
             assertThrows(IllegalArgumentException.class,
-                    () -> SafetyConfig.fromEnv(java.util.Map.of("RTU_WRITE_ROOTS", root)), root);
+                    () -> SafetyConfig.fromEnv(java.util.Map.of("DSG_WRITE_ROOTS", root)), root);
         }
-        SafetyConfig ok = SafetyConfig.fromEnv(java.util.Map.of("RTU_WRITE_ROOTS", "/tmp,/home/operator/work"));
+        SafetyConfig ok = SafetyConfig.fromEnv(java.util.Map.of("DSG_WRITE_ROOTS", "/tmp,/home/operator/work"));
         assertEquals(List.of("/tmp", "/home/operator/work"), ok.writeRoots());
     }
 
     @Test
     void readsOfDeviceNodesAreBlocked() {
-        assertFalse(p.checkRead("/dev/mmcblk2").allowed());
+        assertFalse(p.checkRead("/dev/mmcblk0").allowed());
         assertFalse(p.checkRead("/proc/kcore").allowed());
         assertTrue(p.checkRead("/etc/ntp.conf").allowed());
     }
@@ -112,7 +112,7 @@ class RemotePathPolicyTest {
     @Test
     void homeAndOverlayAreConfigurableButStaySafe() {
         SafetyConfig c = SafetyConfig.fromEnv(java.util.Map.of(
-                "RTU_HOME_DIR", "/home/alice", "RTU_OVERLAY_MOUNT", "/media/rw"));
+                "DSG_HOME_DIR", "/home/alice", "DSG_OVERLAY_MOUNT", "/media/rw"));
         RemotePathPolicy q = new RemotePathPolicy(c);
         assertEquals("/home/alice", q.startDir());
         assertTrue(q.checkWrite("/home/alice/a", 10).allowed());
@@ -121,15 +121,14 @@ class RemotePathPolicyTest {
         assertTrue(DeviceGuard.remoteScript(c).contains("' /media/rw '"));
         for (String bad : List.of("/etc", "/home", "/home/a'; reboot; '")) {
             org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
-                    () -> SafetyConfig.fromEnv(java.util.Map.of("RTU_HOME_DIR", bad)));
+                    () -> SafetyConfig.fromEnv(java.util.Map.of("DSG_HOME_DIR", bad)));
         }
     }
 
     @Test
     void settingsCannotSwitchProtectionOff() {
-        for (var e : java.util.Map.of("RTU_MAX_IO_ERRORS", "999999", "RTU_MAX_CQE", "99999999999",
-                "RTU_HOME_MAX_BYTES", "99999999999", "RTU_TMP_MAX_BYTES", "99999999999",
-                "RTU_EXEC_EXTRA_VERBS", "reboot").entrySet()) {
+        for (var e : java.util.Map.of("DSG_MAX_IO_ERRORS", "999999", "DSG_MAX_CQE", "99999999999",
+                "DSG_HOME_MAX_BYTES", "99999999999", "DSG_TMP_MAX_BYTES", "99999999999").entrySet()) {
             assertThrows(IllegalArgumentException.class,
                     () -> SafetyConfig.fromEnv(java.util.Map.of(e.getKey(), e.getValue())), e.getKey());
         }
@@ -138,7 +137,7 @@ class RemotePathPolicyTest {
     @Test
     void foldersOnFlashUseTheSmallLimit() {
         RemotePathPolicy q = new RemotePathPolicy(SafetyConfig.fromEnv(
-                java.util.Map.of("RTU_WRITE_ROOTS", "/tmp,/home/operator/work")));
+                java.util.Map.of("DSG_WRITE_ROOTS", "/tmp,/home/operator/work")));
         assertFalse(q.checkWrite("/home/operator/work/a", 1024 * 1024 + 1).allowed());
     }
 }

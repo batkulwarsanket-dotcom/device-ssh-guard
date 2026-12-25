@@ -1,7 +1,7 @@
-package rtulab.config;
+package devicesshguard.config;
 
-import rtulab.safety.SafetyConfig;
-import rtulab.ssh.DeviceTarget;
+import devicesshguard.safety.SafetyConfig;
+import devicesshguard.ssh.DeviceTarget;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -12,13 +12,12 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Loads RTU SSH settings from a gitignored {@code .local.env} plus process environment.
+ * Loads device settings from a gitignored {@code .local.env} plus process environment.
  * Process env wins. Password is never logged.
  */
-public final class RtuEnv {
+public final class DeviceEnv {
 
     public static final int DEFAULT_PORT = 22;
-    public static final String DEFAULT_STAGING = "/tmp/rtu-deploy";
 
     private final Path repoRoot;
     private final Path envFile;
@@ -27,7 +26,7 @@ public final class RtuEnv {
     private final Path knownHosts;
     private final SafetyConfig safety;
 
-    private RtuEnv(Path repoRoot, Path envFile, DeviceTarget target, char[] password, Path knownHosts,
+    private DeviceEnv(Path repoRoot, Path envFile, DeviceTarget target, char[] password, Path knownHosts,
                    SafetyConfig safety) {
         this.repoRoot = repoRoot;
         this.envFile = envFile;
@@ -61,17 +60,17 @@ public final class RtuEnv {
         return safety;
     }
 
-    public static RtuEnv load(Path repoRoot, Path envFileOverride, Map<String, String> processEnv) throws IOException {
+    public static DeviceEnv load(Path repoRoot, Path envFileOverride, Map<String, String> processEnv) throws IOException {
         Path root = repoRoot != null ? repoRoot.toAbsolutePath().normalize() : Path.of(".").toAbsolutePath().normalize();
         Map<String, String> values = new LinkedHashMap<>();
 
-        String hostHint = firstNonBlank(processEnv.get("RTU_HOST"));
+        String hostHint = firstNonBlank(processEnv.get("DSG_HOST"));
         if (hostHint.isBlank() && envFileOverride == null) {
-            throw new IOException("Set RTU_HOST to the device address, or pass --env FILE.");
+            throw new IOException("Set DSG_HOST to the device address, or pass --env FILE.");
         }
         Path envFile = envFileOverride != null
                 ? envFileOverride.toAbsolutePath().normalize()
-                : root.resolve(".rtu-lab/secrets/rtu-" + hostHint + ".local.env");
+                : root.resolve(".device-ssh-guard/secrets/" + hostHint + ".local.env");
 
         if (!hostHint.isBlank()) {
             requireHost(hostHint);
@@ -83,65 +82,65 @@ public final class RtuEnv {
             throw new IOException("Env file not found: " + envFile);
         }
 
-        overlay(values, processEnv, "RTU_HOST", "RTU_USER", "RTU_PASSWORD", "RTU_SSH_KEY",
-                "RTU_PORT", "RTU_USE_SUDO", "RTU_STAGING_DIR", "RTU_KNOWN_HOSTS",
-                "RTU_HOME_DIR", "RTU_OVERLAY_MOUNT", "RTU_WRITE_ROOTS", "RTU_HOME_MAX_BYTES", "RTU_TMP_MAX_BYTES", "RTU_MAX_IO_ERRORS",
-                "RTU_MAX_CQE", "RTU_COOLDOWN_SEC", "RTU_EXEC_EXTRA_VERBS");
+        overlay(values, processEnv, "DSG_HOST", "DSG_USER", "DSG_PASSWORD", "DSG_SSH_KEY",
+                "DSG_PORT", "DSG_USE_SUDO", "DSG_KNOWN_HOSTS",
+                "DSG_HOME_DIR", "DSG_OVERLAY_MOUNT", "DSG_WRITE_ROOTS",
+                "DSG_HOME_MAX_BYTES", "DSG_TMP_MAX_BYTES", "DSG_MAX_IO_ERRORS",
+                "DSG_MAX_CQE", "DSG_COOLDOWN_SEC");
 
-        String host = firstNonBlank(values.get("RTU_HOST"));
+        String host = firstNonBlank(values.get("DSG_HOST"));
         if (host.isBlank()) {
-            throw new IOException("RTU_HOST is missing in " + envFile);
+            throw new IOException("DSG_HOST is missing in " + envFile);
         }
         requireHost(host);
-        String user = firstNonBlank(values.get("RTU_USER"), "");
+        String user = firstNonBlank(values.get("DSG_USER"), "");
         if (user.isBlank()) {
-            Path example = root.resolve(".rtu-lab/secrets/rtu-" + host + ".local.env.example");
-            throw new IOException("RTU_USER is missing. Copy "
+            Path example = root.resolve(".device-ssh-guard/secrets/" + host + ".local.env.example");
+            throw new IOException("DSG_USER is missing. Copy "
                     + (Files.isRegularFile(example) ? example : envFile + ".example")
-                    + " to " + envFile + " and fill RTU_USER / RTU_PASSWORD (gitignored).");
+                    + " to " + envFile + " and fill DSG_USER / DSG_PASSWORD (gitignored).");
         }
 
         int port = DEFAULT_PORT;
-        String portRaw = values.get("RTU_PORT");
+        String portRaw = values.get("DSG_PORT");
         if (portRaw != null && !portRaw.isBlank()) {
             try {
                 port = Integer.parseInt(portRaw.trim());
             } catch (NumberFormatException e) {
-                throw new IOException("Invalid RTU_PORT: " + portRaw);
+                throw new IOException("Invalid DSG_PORT: " + portRaw);
             }
         }
 
-        Path keyPath = expandPath(values.get("RTU_SSH_KEY"));
+        Path keyPath = expandPath(values.get("DSG_SSH_KEY"));
         boolean keyAuth = keyPath != null && Files.isRegularFile(keyPath);
-        String pass = values.get("RTU_PASSWORD");
+        String pass = values.get("DSG_PASSWORD");
         char[] password = (pass == null || pass.isBlank()) ? new char[0] : pass.toCharArray();
 
         if (!keyAuth && password.length == 0) {
-            throw new IOException("No usable RTU_SSH_KEY and no RTU_PASSWORD in " + envFile
+            throw new IOException("No usable DSG_SSH_KEY and no DSG_PASSWORD in " + envFile
                     + " (or process env). Fill the gitignored .local.env file.");
         }
 
-        boolean useSudo = parseBool(values.get("RTU_USE_SUDO"), !"root".equalsIgnoreCase(user));
-        String staging = firstNonBlank(values.get("RTU_STAGING_DIR"), DEFAULT_STAGING);
+        boolean useSudo = parseBool(values.get("DSG_USE_SUDO"), !"root".equalsIgnoreCase(user));
 
-        Path knownHosts = expandPath(values.get("RTU_KNOWN_HOSTS"));
+        Path knownHosts = expandPath(values.get("DSG_KNOWN_HOSTS"));
         if (knownHosts == null) {
-            knownHosts = root.resolve(".rtu-lab/secrets/known_hosts");
+            knownHosts = root.resolve(".device-ssh-guard/secrets/known_hosts");
         }
 
-        DeviceTarget target = new DeviceTarget(host, port, user, keyAuth, keyPath, useSudo, staging);
+        DeviceTarget target = new DeviceTarget(host, port, user, keyAuth, keyPath, useSudo);
         SafetyConfig safety;
         try {
             safety = SafetyConfig.fromEnv(values);
         } catch (IllegalArgumentException e) {
             throw new IOException("Invalid safety setting in " + envFile + ": " + e.getMessage());
         }
-        return new RtuEnv(root, envFile, target, password, knownHosts, safety);
+        return new DeviceEnv(root, envFile, target, password, knownHosts, safety);
     }
 
     private static void requireHost(String host) throws IOException {
         if (!host.matches("[A-Za-z0-9][A-Za-z0-9.:_-]*")) {
-            throw new IOException("RTU_HOST must be a host name or IP address");
+            throw new IOException("DSG_HOST must be a host name or IP address");
         }
     }
 

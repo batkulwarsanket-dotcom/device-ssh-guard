@@ -1,4 +1,4 @@
-package rtulab.safety;
+package devicesshguard.safety;
 
 import java.io.IOException;
 

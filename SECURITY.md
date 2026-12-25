@@ -14,7 +14,7 @@ Only the latest release receives security fixes.
 
 ## What this tool protects against
 
-rtu-lab-cli helps prevent **mistakes**, such as writing to the wrong folder. It is not a security boundary
+device-ssh-guard helps prevent **mistakes**, such as writing to the wrong folder. It is not a security boundary
 against an attacker who controls the device, the computer running the tool, or the login account.
 
 A way to make the tool send a command or write a file that its documented rules should refuse is a valid

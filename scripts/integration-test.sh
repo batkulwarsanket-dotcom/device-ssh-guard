@@ -4,11 +4,11 @@
 # sudo, reboot, systemctl and dmesg are replaced by harmless stand-ins inside the test server.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-JAR="$PWD/target/rtu-lab-cli.jar"
+JAR="$PWD/target/device-ssh-guard.jar"
 [ -f "$JAR" ] || { echo "Build first: ./mvnw package"; exit 2; }
 
 WORK=$(mktemp -d "$PWD/target/it.XXXXXX")
-REMOTE=$(mktemp -d /tmp/rtulab-it.XXXXXX)
+REMOTE=$(mktemp -d /tmp/dsg-it.XXXXXX)
 BIN="$WORK/bin"; STATE="$WORK/state"; HOMEDIR="$WORK/home"; PC="$WORK/pc"
 mkdir -p "$BIN" "$STATE" "$HOMEDIR" "$PC"
 SSHD_PID=""
@@ -38,7 +38,7 @@ if [ -e "$STATE/sudo-password" ]; then
   for try in 1 2 3; do
     printf '%s' "\$prompt" >&2
     IFS= read -r pw || exit 1
-    [ "\$pw" = "it-secret" ] && exec "\$@"
+    [ "\$pw" = "dummy-password-for-test" ] && exec "\$@"
   done
   exit 1
 fi
@@ -122,10 +122,10 @@ $BIN/sudo
 $BIN/systemctl" ] || { echo "stand-ins are not active, stopping"; exit 1; }
 
 # ---------------------------------------------------------------- helpers
-export RTU_HOST=127.0.0.1 RTU_PORT=$PORT RTU_USER RTU_SSH_KEY="$WORK/user" RTU_HOME_DIR="$HOMEDIR"
-export RTU_USE_SUDO=true RTU_COOLDOWN_SEC=0 RTU_PASSWORD=it-secret
-RTU_USER=$(id -un)
-AUDIT="$PC/.rtu-lab/logs/rtu-lab-audit.log"
+export DSG_HOST=127.0.0.1 DSG_PORT=$PORT DSG_USER DSG_SSH_KEY="$WORK/user" DSG_HOME_DIR="$HOMEDIR"
+export DSG_USE_SUDO=true DSG_COOLDOWN_SEC=0 DSG_PASSWORD=dummy-password-for-test
+DSG_USER=$(id -un)
+AUDIT="$PC/.device-ssh-guard/logs/audit.log"
 cli() { java -Duser.home="$WORK/user-home" -jar "$JAR" --repo-root "$PC" "$@"; }
 # expect <exit code> <text that must appear, or -> <arguments...>
 expect() {
@@ -135,13 +135,13 @@ expect() {
   if [ "$text" != "-" ] && ! grep -qF -- "$text" "$WORK/out"; then echo "FAIL: no '$text' in: $*"; exit 1; fi
 }
 check() { "$@" || { echo "FAIL: $*"; exit 1; }; }
-no_parts() { [ -z "$(find "$REMOTE" "$HOMEDIR" -name '.rtulab-*')" ] || { echo "FAIL: a temporary file was left behind"; exit 1; }; }
+no_parts() { [ -z "$(find "$REMOTE" "$HOMEDIR" -name '.dsg-*')" ] || { echo "FAIL: a temporary file was left behind"; exit 1; }; }
 pass() { PASSED=$((PASSED + 1)); echo "ok $PASSED - $1"; }
 wait_for() { for _ in $(seq 100); do [ -e "$1" ] && return; sleep 0.1; done; echo "FAIL: timed out waiting for $1"; exit 1; }
 
 # ---------------------------------------------------------------- tests
 expect 2 "SHA256:" probe
-check test ! -s "$PC/.rtu-lab/secrets/known_hosts"
+check test ! -s "$PC/.device-ssh-guard/secrets/known_hosts"
 pass "an unknown host key is refused"
 expect 0 "hostname=" --accept-new probe
 expect 0 "hostname=" probe
@@ -150,8 +150,8 @@ pass "an accepted host key is remembered"
 expect 0 "Linux" exec -- "uname -a"
 expect 3 "REFUSED" exec -- "sort -o $REMOTE/x /etc/hostname"
 check test ! -e "$REMOTE/x"
-expect 3 - exec -- "grep topsecret /etc/hostname > $REMOTE/x"
-if grep -q -e topsecret -e it-secret "$AUDIT"; then echo "FAIL: secret text in the audit log"; exit 1; fi
+expect 3 - exec -- "grep dummy-private-text /etc/hostname > $REMOTE/x"
+if grep -q -e dummy-private-text -e dummy-password-for-test "$AUDIT"; then echo "FAIL: secret text in the audit log"; exit 1; fi
 pass "exec runs reads, refuses writes and keeps command text out of the log"
 
 head -c 300000 /dev/urandom > "$PC/data.bin"
@@ -169,13 +169,13 @@ expect 0 - download --remote "$REMOTE/data.bin" --local "$PC/back.bin" --overwri
 pass "downloads are complete and do not overwrite by accident"
 
 ln -s /etc "$REMOTE/etc-link"; ln -s "$REMOTE/data.bin" "$REMOTE/file-link"; ln -s /proc/version "$REMOTE/proc-link"
-expect 3 "outside the allowed folders" upload --local "$PC/data.bin" --remote "$REMOTE/etc-link/rtulab-test"
+expect 3 "outside the allowed folders" upload --local "$PC/data.bin" --remote "$REMOTE/etc-link/dsg-test"
 expect 3 "is a link" upload --local "$PC/data.bin" --remote "$REMOTE/file-link"
 expect 3 "is a link" remove --remote "$REMOTE/file-link"
 expect 3 "/proc" download --remote "$REMOTE/proc-link" --local "$PC/p"
 check test ! -e "$PC/p"
-expect 3 - upload --local "$PC/data.bin" --remote "$REMOTE/../../etc/rtulab-test"
-check test ! -e /etc/rtulab-test
+expect 3 - upload --local "$PC/data.bin" --remote "$REMOTE/../../etc/dsg-test"
+check test ! -e /etc/dsg-test
 pass "links and .. cannot leave the allowed folders"
 
 ln -s "$REMOTE/victim" "$REMOTE/new.bin.part"
@@ -207,7 +207,7 @@ pass "a lost connection leaves no partial file"
 rm -f "$STATE/overlap" "$STATE/started"
 mkdir "$WORK/pc2"
 java -Duser.home="$WORK/user-home" -jar "$JAR" --repo-root "$PC" upload --local "$PC/data.bin" --remote "$REMOTE/one" > "$WORK/one" 2>&1 & A=$!
-mkdir -p "$WORK/pc2/.rtu-lab/secrets"; cp "$PC/.rtu-lab/secrets/known_hosts" "$WORK/pc2/.rtu-lab/secrets/"
+mkdir -p "$WORK/pc2/.device-ssh-guard/secrets"; cp "$PC/.device-ssh-guard/secrets/known_hosts" "$WORK/pc2/.device-ssh-guard/secrets/"
 java -Duser.home="$WORK/user-home" -jar "$JAR" --repo-root "$WORK/pc2" upload --local "$PC/data.bin" --remote "$REMOTE/two" > "$WORK/two" 2>&1 & B=$!
 wait "$A" || { cat "$WORK/one"; exit 1; }
 wait "$B" || { cat "$WORK/two"; exit 1; }
@@ -230,8 +230,8 @@ expect 0 - exec --sudo -- "id"
 check test ! -e "$STATE/leaked"
 touch "$STATE/sudo-password"
 expect 0 "uid=" exec --sudo -- "id"
-if grep -qF -e it-secret -e "[rtulab-" "$WORK/out"; then echo "FAIL: password or prompt in the output"; exit 1; fi
-RTU_PASSWORD=wrong expect 1 - exec --sudo -- "id"
+if grep -qF -e dummy-password-for-test -e "[dsg-" "$WORK/out"; then echo "FAIL: password or prompt in the output"; exit 1; fi
+DSG_PASSWORD=wrong expect 1 - exec --sudo -- "id"
 rm "$STATE/sudo-password"
 pass "the sudo password is sent only when sudo asks"
 

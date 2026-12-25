@@ -1,4 +1,4 @@
-package rtulab.safety;
+package devicesshguard.safety;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -27,7 +27,7 @@ class ExecPolicyTest {
     @ValueSource(strings = {
             "whoami; hostname", "uname -a", "uptime", "id", "date", "date -u '+%Y-%m-%d %H:%M'",
             "dmesg | grep -c 'I/O error'", "dmesg -T --level=err,warn | tail -n 50", "dmesg 2>/dev/null | tail -20",
-            "grep -E 'mmcblk2p5|mmcblk2p6' /proc/mounts", "cat /proc/meminfo", "cat /etc/os-release",
+            "grep -E 'mmcblk0p5|mmcblk0p6' /proc/mounts", "cat /proc/meminfo", "cat /etc/os-release",
             "cat /sys/block/mmcblk0/device/life_time", "cat /sys/class/thermal/thermal_zone0/temp",
             "cat /sys/class/net/eth0/operstate",
             "df -h", "df -h /tmp /home/operator", "du -sh /var/log", "du -d 1 /home/operator", "free -m",
@@ -130,12 +130,12 @@ class ExecPolicyTest {
         assertTrue(policy.evaluate("rm /tmp/a").reason().contains("'remove'"));
         assertTrue(policy.evaluate("systemctl restart x").reason().contains("'service restart'"));
         assertTrue(policy.evaluate("systemctl reboot").reason().contains("'reboot'"));
-        for (String cmd : List.of("hunter2secret", "HUNTER2SECRET=1 ls", "curl -u hunter2secret x",
-                "sort --hunter2secret x", "cat /dev/hunter2secret", "sort -phunter2secret", "ls 'hunter2secret",
-                "systemctl hunter2secret", "find /tmp -hunter2secret", "ip hunter2secret", "date hunter2secret")) {
+        for (String cmd : List.of("dummysecret", "DUMMYSECRET=1 ls", "curl -u dummysecret x",
+                "sort --dummysecret x", "cat /dev/dummysecret", "sort -pdummysecret", "ls 'dummysecret",
+                "systemctl dummysecret", "find /tmp -dummysecret", "ip dummysecret", "date dummysecret")) {
             ExecPolicy.Verdict v = policy.evaluate(cmd);
             assertFalse(v.allowed(), cmd);
-            assertFalse(v.reason().toLowerCase().contains("hunter2secret"), v.reason());
+            assertFalse(v.reason().toLowerCase().contains("dummysecret"), v.reason());
         }
     }
 

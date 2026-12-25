@@ -9,8 +9,8 @@ The release JAR bundles these libraries. Check this list whenever `pom.xml` chan
 | org.bouncycastle:bcprov-jdk18on | 1.87 | MIT (Bouncy Castle Licence) |
 | org.bouncycastle:bcpkix-jdk18on | 1.87 | MIT (Bouncy Castle Licence) |
 | org.bouncycastle:bcutil-jdk18on | 1.87 | MIT (Bouncy Castle Licence) |
-| org.slf4j:slf4j-api | 2.0.17 | MIT |
-| org.slf4j:slf4j-simple | 2.0.17 | MIT |
+| org.slf4j:slf4j-api | 2.0.20 | MIT |
+| org.slf4j:slf4j-simple | 2.0.20 | MIT |
 
 The Apache License 2.0 text is in [LICENSE](LICENSE). JUnit is used only for tests and is not bundled.
 

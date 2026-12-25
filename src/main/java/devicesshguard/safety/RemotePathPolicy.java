@@ -1,4 +1,4 @@
-package rtulab.safety;
+package devicesshguard.safety;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
