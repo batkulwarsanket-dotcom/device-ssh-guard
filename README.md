@@ -5,7 +5,8 @@ A guarded SSH command line for embedded Linux devices such as RTUs and industria
 Many field devices run from flash storage that wears out. One careless upload can fill or damage a
 partition. This tool checks each command and upload before it reaches the device.
 
-**Status:** early release (0.1.0). Use it on lab devices first.
+**Status:** test version (0.1.0). It passes automated tests against a temporary SSH server but has **not yet been
+tried on real devices**. Use it only on lab devices that you can recover.
 
 ## What it does
 
@@ -19,6 +20,11 @@ partition. This tool checks each command and upload before it reaches the device
 
 It prevents mistakes. It is **not** a security boundary against an attacker on the device.
 See [docs/SAFETY.md](docs/SAFETY.md).
+
+## Download
+
+Get the JAR and its `.sha256` file from the
+[releases page](https://github.com/batkulwarsanket-dotcom/rtu-lab-cli/releases). Running it requires Java 21.
 
 ## Build
 
