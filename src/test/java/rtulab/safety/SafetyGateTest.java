@@ -53,7 +53,7 @@ class SafetyGateTest {
 
     @Test
     void commandTextNeverReachesTheAuditLog() throws Exception {
-        assertThrows(PolicyViolation.class, () -> gate.precheckExec("curl -u admin:hunter2 http://x"));
+        assertThrows(PolicyViolation.class, () -> gate.precheckExec("unknown-tool --login hunter2"));
         String log = Files.readString(auditFile);
         assertTrue(log.contains("REFUSE"));
         assertFalse(log.contains("hunter2"));

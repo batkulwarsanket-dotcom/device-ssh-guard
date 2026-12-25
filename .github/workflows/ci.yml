@@ -67,7 +67,7 @@ jobs:
           chmod +x osv-scanner
       - name: Scan Git history for secrets
         if: ${{ !cancelled() }}
-        run: '"$RUNNER_TEMP/bin/gitleaks" git --redact --no-banner .'
+        run: '"$RUNNER_TEMP/bin/gitleaks" git --redact --verbose --no-banner .'
       - name: Scan dependencies for advisories
         if: ${{ !cancelled() }}
         run: '"$RUNNER_TEMP/bin/osv-scanner" scan source --lockfile=pom.xml'

@@ -1,0 +1,2 @@
+# Made-up password in a test that checks passwords are not logged
+18c4d9d9c792c0d3928940f893241423615a2260:src/test/java/rtulab/safety/SafetyGateTest.java:curl-auth-user:56
