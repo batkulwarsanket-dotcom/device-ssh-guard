@@ -1,34 +1,53 @@
 # Safety rules
 
-1. Writes are allowed only in `/tmp` and `RTU_HOME_DIR`.
-2. By default, files are limited to 128 MB in `/tmp` and 1 MB in the home folder.
-3. Upload paths are resolved on the device, so symlinks and `..` are judged by their real target.
-4. Before a flash write, the overlay must be mounted `rw`, with no I/O errors or read-only remounts logged
-   and at most 20 `CQE recovery` messages. If the kernel log cannot be read, the write is refused.
-5. Uploads are verified by size and SHA-256 before being moved into place.
-6. Mounting, filesystem repair, raw device writes and unknown commands are refused, even with `--sudo`.
-7. Reboot and shutdown need `--confirm-reboot`.
+## Commands
+`exec` accepts only the read-only commands below, each with its own list of permitted options.
+Everything else is refused, including scripts, variables, `$(...)`, redirects to files and unknown options.
+No setting can extend the list.
 
-`--allow-write /data/<folder>` opens one extra folder for one command. The health check still applies.
+arch, arp, basename, cat, chronyc, cksum, cmp, cut, date, df, diff, dirname, dmesg, du, echo, egrep, false,
+fgrep, file, find, findmnt, free, getent, grep, groups, head, hexdump, hostname, hostnamectl, id, ifconfig,
+iostat, ip, ipsec, journalctl, ls, lsb_release, lsblk, lscpu, lsmod, lspci, lsusb, md5sum, mount, netstat,
+nproc, nslookup, ntpq, od, pgrep, pidof, ping, printf, ps, readlink, realpath, route, sha1sum, sha256sum,
+sleep, sort, ss, stat, sysctl, systemctl, tac, tail, timedatectl, top, tr, true, uname, uniq, uptime, vmstat,
+wc, which, whoami, zcat
+
+- `ip` needs full words: `ip addr show`, not `ip a`.
+- `ping`, `top`, `vmstat` and `iostat` need a limit so they cannot run forever.
+- `/dev` is blocked. Only a short list of `/proc` and `/sys` files can be read.
+
+## Changes
+1. `upload` and `remove` are limited to `/tmp` and `RTU_HOME_DIR`. `--allow-write /data/<folder>` opens one more
+   folder for one command.
+2. The real folder is resolved on the device. A path that is itself a link is refused.
+3. Before a flash write, the overlay must be mounted `rw`, with no read-only remounts, no I/O errors and at most
+   20 `CQE recovery` messages in the kernel log. If the log cannot be read, the write is refused.
+   The same check applies to `/tmp` when it is not in RAM.
+4. An upload goes to a new, randomly named file. It replaces the destination only after its size and SHA-256 match.
+5. `service restart` needs `--confirm-service`. SSH, network and `systemd-*` services are refused.
+6. `reboot` needs `--confirm-reboot`.
+7. If the audit log cannot be written, nothing is changed.
 
 ## Settings
+| Key | Default | Maximum |
+|---|---|---|
+| `RTU_HOME_DIR` | `/home/operator` | |
+| `RTU_OVERLAY_MOUNT` | `/` | |
+| `RTU_WRITE_ROOTS` | `/tmp` and `RTU_HOME_DIR` | system folders are refused |
+| `RTU_HOME_MAX_BYTES` | 1 MB | 16 MB |
+| `RTU_TMP_MAX_BYTES` | 128 MB | 1 GB |
+| `RTU_MAX_IO_ERRORS` | 0 | 10 |
+| `RTU_MAX_CQE` | 20 | 1000 |
+| `RTU_COOLDOWN_SEC` | 5 | 3600 |
 
-| Key | Default |
-|---|---|
-| `RTU_HOME_DIR` | `/home/operator` |
-| `RTU_OVERLAY_MOUNT` | `/` |
-| `RTU_WRITE_ROOTS` | `/tmp` and `RTU_HOME_DIR` |
-| `RTU_HOME_MAX_BYTES` | 1 MB |
-| `RTU_TMP_MAX_BYTES` | 128 MB |
-| `RTU_MAX_IO_ERRORS` | 0 |
-| `RTU_MAX_CQE` | 20 |
-| `RTU_COOLDOWN_SEC` | 5 |
-| `RTU_EXEC_EXTRA_VERBS` | none; comma-separated extra commands to allow |
-
-## Limits
-
-- Scripts run with `sh /tmp/script.sh` are not inspected.
-- `/tmp` is assumed to be in RAM. Check this on your device.
-- Writes made through `exec` are checked by location, not size.
-- The audit log includes command text. Do not put secrets in commands.
+## Known limits
+- `exec` checks paths as typed. It can read through a link, for example from `/tmp/x` to a device file.
+- `exec` can read any ordinary file the login user can read, including files that hold secrets. With `--sudo`, that is
+  every such file.
+- The tool trusts the device's own programs. Someone who controls the device can mislead it.
+- Someone who can write to the target folder can still change files between the last check and the final rename.
+- The lock covers one user on one computer. The same device under two names has two locks.
+- Time limits are enforced on the device only if it has a compatible `timeout` program. Otherwise a command may keep
+  running after the tool gives up, and the tool says so.
+- If the device loses power during an upload, a hidden `.rtulab-*.part` file can remain.
 - Other SSH tools and services on the device are not covered.

@@ -67,7 +67,7 @@ exit 0
 S
 cat > "$BIN/uptime" <<S
 #!/bin/bash
-if [ -e "$STATE/uptime-slow" ]; then exec sleep 47; fi
+if [ -e "$STATE/uptime-slow" ]; then exec sleep 47.$$; fi
 if [ -e "$STATE/uptime-long" ]; then exec /bin/head -c 3000000 /dev/zero; fi
 exec /usr/bin/uptime
 S
@@ -219,7 +219,7 @@ pass "two uploads from different folders run one after the other"
 touch "$STATE/uptime-slow"
 expect 2 "stopped on the device" exec --timeout 2 -- "uptime"
 rm "$STATE/uptime-slow"
-if pgrep -u "$(id -u)" -xf "sleep 47" >/dev/null; then echo "FAIL: the command is still running"; exit 1; fi
+if pgrep -u "$(id -u)" -xf "sleep 47.$$" >/dev/null; then echo "FAIL: the command is still running"; exit 1; fi
 touch "$STATE/uptime-long"
 expect 0 "has been cut" exec -- "uptime"
 rm "$STATE/uptime-long"

@@ -9,22 +9,26 @@ partition. This tool checks each command and upload before it reaches the device
 
 ## What it does
 
-- Refuses commands that write outside `/tmp` and the login user's home folder
-- Checks for I/O errors and read-only filesystems before writing to flash
-- Uploads to a `.part` file, verifies size and SHA-256, then moves it into place
-- Allows one upload at a time per device from the same working folder
-- Requires `--confirm-reboot` for reboot and shutdown commands
-- Records operations in a local audit log
+- `exec` accepts a fixed list of read-only commands. Unknown commands and options are refused
+- `upload` and `remove` work only in `/tmp` and the login user's home folder, on the real location after links
+- Storage health is checked before anything is written to flash
+- Uploads are verified by size and SHA-256 before they replace the destination
+- One change runs at a time per device for each user
+- Service restarts and reboots need a separate confirmation option
+- Operations are recorded in a local audit log, without command text
 
-The command check prevents mistakes. It is **not** a security boundary. See [docs/SAFETY.md](docs/SAFETY.md).
+It prevents mistakes. It is **not** a security boundary against an attacker on the device.
+See [docs/SAFETY.md](docs/SAFETY.md).
 
 ## Build
 
-Requires Java 21 and Maven.
+Requires Java 21. The Maven wrapper downloads Maven.
 
 ```sh
-mvn package
+./mvnw package        # Windows: .\mvnw.cmd package
 ```
+
+On Linux, `scripts/integration-test.sh` tests the JAR against a temporary local SSH server.
 
 ## Configure
 
@@ -35,19 +39,24 @@ Set `RTU_HOST` so the tool can find that file, or pass the file with `--env`.
 
 ```sh
 export RTU_HOST=192.0.2.10
-java -jar target/rtu-lab-cli.jar probe
+java -jar target/rtu-lab-cli.jar probe                 # first time: shows the host key fingerprint
+java -jar target/rtu-lab-cli.jar --accept-new probe    # after you have checked it
 java -jar target/rtu-lab-cli.jar exec -- "df -h /tmp"
 java -jar target/rtu-lab-cli.jar upload --local app.jar --remote /tmp/app.jar --dry-run
 java -jar target/rtu-lab-cli.jar upload --local app.jar --remote /tmp/app.jar
 java -jar target/rtu-lab-cli.jar download --remote /etc/os-release --local os-release.txt
+java -jar target/rtu-lab-cli.jar remove --remote /tmp/app.jar
+java -jar target/rtu-lab-cli.jar service restart my-app --confirm-service
+java -jar target/rtu-lab-cli.jar reboot --confirm-reboot
 java -jar target/rtu-lab-cli.jar preset check-ipsec
 ```
 
 In PowerShell, set the host with `$env:RTU_HOST = "192.0.2.10"`.
 In Git Bash, set `MSYS_NO_PATHCONV=1` so remote paths are not rewritten.
 
-Unknown host keys are accepted and stored on first connection. Use `--no-accept-new` to refuse them.
-Changed keys are refused by default.
+Unknown and changed host keys are refused. `--accept-new` stores a new key, and `--trust-changed` replaces
+an old one. Uploaded files are readable only by the login user (mode 600).
+Downloads do not replace a local file unless you pass `--overwrite`.
 
 | Exit code | Meaning |
 |---|---|
@@ -55,3 +64,7 @@ Changed keys are refused by default.
 | 3 | Refused by the safety policy |
 
 `exec` otherwise returns the remote command's exit code, which can also be 2 or 3.
+
+## Licence
+
+[Apache-2.0](LICENSE). Bundled libraries are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
