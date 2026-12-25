@@ -122,7 +122,7 @@ public final class RemotePathPolicy {
     }
 
     private long capFor(String root) {
-        return root.equals(cfg.homeDir()) ? cfg.homeMaxBytes() : cfg.tmpMaxBytes();
+        return root.equals(SafetyConfig.TMP) || cfg.extraAllow().contains(root) ? cfg.tmpMaxBytes() : cfg.homeMaxBytes();
     }
 
     static boolean under(String path, String root) {

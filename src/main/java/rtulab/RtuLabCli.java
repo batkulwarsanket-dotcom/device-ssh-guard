@@ -59,10 +59,11 @@ public final class RtuLabCli {
                 return 0;
             }
             RtuEnv env = RtuEnv.load(opt.repoRoot, opt.envFile, processEnv());
-            SafetyConfig cfg = env.safety().withExtraAllow(opt.allowWrite).withConfirmReboot(opt.confirmReboot);
+            SafetyConfig cfg = env.safety().withExtraAllow(opt.allowWrite);
             Path logDir = env.repoRoot().resolve(".rtu-lab/logs");
             SafetyGate gate = new SafetyGate(cfg, new AuditLog(logDir.resolve("rtu-lab-audit.log")),
-                    logDir, env.target().host(), err);
+                    Path.of(System.getProperty("user.home"), ".rtu-lab", "locks"),
+                    env.target().host(), env.target().port(), err);
             if (offlineCheck(opt, gate, out)) {
                 return 0;
             }
@@ -73,7 +74,7 @@ public final class RtuLabCli {
             }
         } catch (PolicyViolation e) {
             err.println("REFUSED: " + e.getMessage());
-            err.println("Nothing was sent to the device. See docs/SAFETY.md.");
+            err.println("The requested operation was not performed. See docs/SAFETY.md.");
             return EXIT_POLICY;
         } catch (IllegalArgumentException e) {
             err.println(e.getMessage());
@@ -106,6 +107,13 @@ public final class RtuLabCli {
                     gate.precheckExec(opt.remoteCommand);
                 }
             }
+            case "remove" -> {
+                if (opt.remote != null) {
+                    gate.precheckRemove(opt.remote);
+                }
+            }
+            case "service" -> gate.precheckService(opt.service, opt.confirmService);
+            case "reboot" -> gate.precheckReboot(opt.confirmReboot);
             default -> {
             }
         }
@@ -137,6 +145,9 @@ public final class RtuLabCli {
                 }
                 ExecResult r = session.exec(opt.remoteCommand, opt.sudo, opt.timeoutSec);
                 printResult(out, target.host(), r);
+                if (r.truncated()) {
+                    err.println("warning: output was longer than 2 MB and has been cut");
+                }
                 yield r.exitCode();
             }
             case "preset" -> runPreset(opt, session, target, out, err);
@@ -155,9 +166,30 @@ public final class RtuLabCli {
                     err.println("download requires --local and --remote");
                     yield EXIT_CONNECT;
                 }
-                session.download(opt.remote, opt.local);
+                session.download(opt.remote, opt.local, opt.overwrite);
                 printBanner(out, target.host(), 0);
                 out.println("downloaded " + opt.remote + " -> " + opt.local);
+                yield 0;
+            }
+            case "remove" -> {
+                if (opt.remote == null) {
+                    err.println("remove requires --remote");
+                    yield EXIT_CONNECT;
+                }
+                session.remove(opt.remote);
+                printBanner(out, target.host(), 0);
+                out.println("removed " + opt.remote);
+                yield 0;
+            }
+            case "service" -> {
+                String state = session.restartService(opt.service);
+                printBanner(out, target.host(), 0);
+                out.println("restarted " + opt.service + ", now " + state);
+                yield "active".equals(state) ? 0 : 1;
+            }
+            case "reboot" -> {
+                session.reboot();
+                out.println("reboot requested on " + target.host());
                 yield 0;
             }
             default -> {
@@ -229,20 +261,23 @@ public final class RtuLabCli {
                   rtu-lab-cli probe
                   rtu-lab-cli exec [--sudo] [--timeout SEC] -- <command>
                   rtu-lab-cli preset check-ipsec
+                  rtu-lab-cli remove --remote <path>
+                  rtu-lab-cli service restart <name> --confirm-service
+                  rtu-lab-cli reboot --confirm-reboot
                   rtu-lab-cli upload --local <file> --remote <path>
-                  rtu-lab-cli download --remote <path> --local <file>
+                  rtu-lab-cli download --remote <path> --local <file> [--overwrite]
 
                 Global:
                   --repo-root DIR   repo root (secret paths)
                   --env FILE        override .local.env
-                  --accept-new      accept unknown host keys (default on)
-                  --no-accept-new
+                  --accept-new      store a host key you have checked (default: refuse)
                   --trust-changed   accept changed host keys (default off)
 
-                Safety (see docs/SAFETY.md): writes are limited to /tmp and small files in the home folder (RTU_HOME_DIR).
+                Safety (see docs/SAFETY.md): exec only accepts read-only commands. Writes are limited to /tmp and small files in the home folder (RTU_HOME_DIR).
                   --dry-run             run the offline safety checks only, send nothing
                   --allow-write DIR     also allow DIR under /data for this command (e.g. /data/example-agent)
-                  --confirm-reboot      allow reboot/poweroff/shutdown for this command
+                  --confirm-reboot      required by reboot
+                  --confirm-service     required by service restart
                 Exit codes: 2 = connection/usage, 3 = refused by the safety policy
                 """);
     }
@@ -257,7 +292,10 @@ public final class RtuLabCli {
         String remote;
         Path repoRoot;
         Path envFile;
-        boolean acceptNew = true;
+        boolean acceptNew;
+        boolean overwrite;
+        boolean confirmService;
+        String service;
         boolean trustChanged;
         boolean help;
         boolean dryRun;
@@ -291,8 +329,12 @@ public final class RtuLabCli {
                     o.acceptNew = true;
                     continue;
                 }
-                if ("--no-accept-new".equals(a)) {
-                    o.acceptNew = false;
+                if ("--overwrite".equals(a)) {
+                    o.overwrite = true;
+                    continue;
+                }
+                if ("--confirm-service".equals(a)) {
+                    o.confirmService = true;
                     continue;
                 }
                 if ("--dry-run".equals(a)) {
@@ -312,7 +354,12 @@ public final class RtuLabCli {
                     continue;
                 }
                 if ("--timeout".equals(a)) {
-                    o.timeoutSec = Integer.parseInt(need(args, ++i, "--timeout"));
+                    String t = need(args, ++i, "--timeout");
+                    if (!t.matches("[0-9]{1,4}") || Integer.parseInt(t) < 1
+                            || Integer.parseInt(t) > SshSession.MAX_TIMEOUT_SEC) {
+                        throw new IllegalArgumentException("--timeout must be 1 to " + SshSession.MAX_TIMEOUT_SEC);
+                    }
+                    o.timeoutSec = Integer.parseInt(t);
                     continue;
                 }
                 if ("--repo-root".equals(a)) {
@@ -340,7 +387,7 @@ public final class RtuLabCli {
                 return o;
             }
             if (positional.isEmpty()) {
-                throw new IllegalArgumentException("Missing command (probe|exec|preset|upload|download).");
+                throw new IllegalArgumentException("Missing command (probe|exec|preset|upload|download|remove|service|reboot).");
             }
             o.command = positional.get(0).toLowerCase(Locale.ROOT);
             if ("preset".equals(o.command)) {
@@ -348,6 +395,12 @@ public final class RtuLabCli {
                     throw new IllegalArgumentException("preset requires a name (check-ipsec).");
                 }
                 o.preset = positional.get(1);
+            }
+            if ("service".equals(o.command)) {
+                if (positional.size() != 3 || !"restart".equals(positional.get(1))) {
+                    throw new IllegalArgumentException("use: service restart <name> --confirm-service");
+                }
+                o.service = positional.get(2);
             }
             if (!afterDash.isEmpty()) {
                 o.remoteCommand = String.join(" ", afterDash);

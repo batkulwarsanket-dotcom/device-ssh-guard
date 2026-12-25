@@ -1,0 +1,46 @@
+name: Bug report
+description: Report something that does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove real device logins, addresses, serial numbers and logs before posting.
+        Report security problems privately, as described in SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: rtu-lab-cli version
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Your operating system and Java version
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device operating system
+      description: A general description is enough, for example "Debian 12 on ARM".
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the command, with private values replaced.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual result
+    validations:
+      required: true
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Private data
+      options:
+        - label: I removed logins, addresses, serial numbers and private logs.
+          required: true

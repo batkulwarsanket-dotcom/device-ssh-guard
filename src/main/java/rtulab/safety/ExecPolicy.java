@@ -1,778 +1,869 @@
 package rtulab.safety;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Static check of a remote shell command line before it is sent. It refuses commands that write outside
- * the allowed folders, commands that can damage the filesystem, and anything it cannot analyse.
+ * Decides whether a command line may be run by {@code exec}. Only known read-only commands with known options
+ * pass; everything else is refused, including shell syntax this class does not fully understand.
  *
- * <p>This is a guard against mistakes, not a security boundary: a script that was uploaded to /tmp and is
- * run with {@code sh /tmp/x.sh} is not inspected.
+ * <p>This prevents mistakes. It is not a security boundary: links on the device are not followed here, and the
+ * programs on the device are trusted to behave like their standard versions.
+ *
+ * <p>Reasons never repeat arguments, because those may contain secrets.
  */
 public final class ExecPolicy {
 
-    public record Verdict(boolean allowed, String reason, boolean touchesOverlay, List<String> writes) {
+    public record Verdict(boolean allowed, String reason) {
     }
 
-    private static final Set<String> READ_VERBS = Set.of(
-            "cat", "less", "more", "head", "tail", "wc", "ls", "dir", "stat", "file", "readlink", "realpath",
-            "sha256sum", "sha1sum", "md5sum", "cksum", "echo", "printf", "sleep", "cut", "tr", "sort", "uniq",
-            "basename", "dirname", "date", "uname", "hostname", "id", "whoami", "groups", "printenv", "uptime",
-            "free", "df", "du", "ps", "pgrep", "pidof", "lsb_release", "which", "type", "whereis",
-            "grep", "egrep", "fgrep", "zcat", "zgrep", "strings", "od", "hexdump", "xxd", "base64", "cmp", "diff",
-            "comm", "tac", "rev", "nl", "fold", "column", "expand", "paste", "join", "seq", "test", "[", "[[",
-            "true", "false", "lscpu", "lsusb", "lspci", "lsblk", "blkid", "lsmod", "lsof", "vmstat", "iostat",
-            "nproc", "sync", "ntpq", "chronyc", "fw_printenv", "ping", "ss", "netstat", "nslookup", "getent",
-            "arp", "export", "set", "unset", "local", "read", "shift", "return", "exit", ":", "wait", "umask",
-            "ulimit");
+    private static final int MAX_LENGTH = 8192;
 
-    private static final Set<String> ALWAYS_REFUSED = Set.of(
-            "umount", "swapon", "swapoff", "fsck", "e2fsck", "debugfs", "tune2fs", "resize2fs", "mke2fs",
-            "mkswap", "fdisk", "sfdisk", "parted", "losetup", "fw_setenv", "insmod", "rmmod", "modprobe",
-            "passwd", "chpasswd", "useradd", "userdel", "usermod", "crontab", "logrotate", "eval", "xargs",
-            "source", ".", "wget", "curl", "scp", "rsync", "sftp", "ssh", "python", "python3", "perl", "java",
-            "nohup", "setsid", "at");
+    // ---------------------------------------------------------------- value and operand formats
 
-    private static final Set<String> POWER_VERBS = Set.of("reboot", "poweroff", "halt", "shutdown", "init", "telinit");
-    private static final Set<String> SHELLS = Set.of("sh", "bash", "dash", "ash", "zsh");
-    private static final Set<String> SKIP_KEYWORDS = Set.of(
-            "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}",
-            "time", "env", "sudo", "exec", "command", "builtin", "timeout");
-    private static final Set<String> LOOP_KEYWORDS = Set.of("for", "case", "esac", "select", "function");
-    private static final Set<String> SYSTEMCTL_READ = Set.of(
-            "status", "is-active", "is-enabled", "is-failed", "show", "cat", "list-units", "list-unit-files",
-            "list-timers", "list-dependencies", "get-default", "list-sockets", "list-jobs");
-    private static final Set<String> SYSTEMCTL_SERVICE = Set.of(
-            "restart", "start", "stop", "reload", "try-restart", "reload-or-restart", "kill", "reset-failed",
-            "daemon-reload");
-    private static final Set<String> SYSTEMCTL_POWER = Set.of(
-            "reboot", "poweroff", "halt", "kexec", "rescue", "emergency");
-    private static final Set<String> CHANGING_WORDS = Set.of(
-            "add", "del", "delete", "flush", "set", "replace", "change", "append", "up", "down",
-            "-w", "--systohc", "--set", "--hctosys", "-s", "--adjust", "reload", "restart", "start", "stop",
-            "terminate", "rereadsecrets", "update");
-    private static final Pattern ASSIGN = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*=.*", Pattern.DOTALL);
-    private static final Pattern WORLD_WRITABLE_NUMERIC = Pattern.compile("^[0-7]{3,4}$");
+    private static final Pattern INT = Pattern.compile("[+-]?[0-9]{1,9}[bkKmMG]?");
+    private static final Pattern FIELDS = Pattern.compile("[0-9,-]{1,100}");
+    private static final Pattern SORT_KEY = Pattern.compile("[0-9]{1,4}[0-9.,bdfgiMhnRrV]{0,30}");
+    private static final Pattern TEXT = Pattern.compile("(?s).*");
+    private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.:@%+-]{0,254}");
+    private static final Pattern UNIT = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.:@\\\\*-]{0,254}");
+    private static final Pattern SYSCTL_NAME = Pattern.compile("[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)+");
+    private static final Pattern NUMBER_FLAG = Pattern.compile("-[0-9]{1,9}");
+    private static final Pattern VERB = Pattern.compile("[a-z][a-z0-9_]*");
+
+    /** The only files under /proc and /sys that may be read. */
+    private static final Set<String> KERNEL_FILES = Set.of(
+            "/proc/mounts", "/proc/meminfo", "/proc/cpuinfo", "/proc/uptime", "/proc/loadavg", "/proc/version",
+            "/proc/cmdline", "/proc/partitions", "/proc/diskstats", "/proc/filesystems", "/proc/interrupts",
+            "/proc/stat", "/proc/vmstat", "/proc/swaps", "/proc/modules", "/proc/devices", "/proc/mtd",
+            "/proc/net/dev", "/proc/net/route", "/proc/net/arp");
+    private static final Pattern KERNEL_PATTERN = Pattern.compile(
+            "/sys/class/thermal/thermal_zone[0-9]{1,3}/(temp|type)"
+                    + "|/sys/class/net/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,30}/(operstate|carrier|speed|mtu|address)"
+                    + "|/sys/block/[a-z0-9]{1,30}/(size|ro|stat)"
+                    + "|/sys/block/mmcblk[0-9]{1,2}/device/(life_time|pre_eol_info|name|type)");
+
+    // ---------------------------------------------------------------- rules
+
+    private enum Operands { NONE, PATHS, OPTIONAL_PATHS, CUSTOM }
+
+    /** Final check on parsed arguments; returns a refusal reason or null. */
+    private interface Check {
+        String refuse(Args a);
+    }
+
+    private static final class Rule {
+        String flags = "";
+        final Map<Character, Pattern> shortValues = new HashMap<>();
+        Set<String> longFlags = Set.of();
+        final Map<String, Pattern> longValues = new HashMap<>();
+        Operands operands = Operands.NONE;
+        int max = Integer.MAX_VALUE;
+        boolean numberFlag;
+        Check check;
+
+        Rule flags(String letters) {
+            flags = letters;
+            return this;
+        }
+
+        /** Short options with a required value, such as {@code -n 5}. */
+        Rule value(String letters, Pattern format) {
+            for (char c : letters.toCharArray()) {
+                shortValues.put(c, format);
+            }
+            return this;
+        }
+
+        Rule longs(String... names) {
+            longFlags = Set.of(names);
+            return this;
+        }
+
+        /** Only options whose value is mandatory belong here; an optional value would shift the operands. */
+        Rule longValue(Pattern format, String... names) {
+            for (String n : names) {
+                longValues.put(n, format);
+            }
+            return this;
+        }
+
+        Rule operands(Operands o, int maximum) {
+            operands = o;
+            max = maximum;
+            return this;
+        }
+
+        Rule numbers() {
+            numberFlag = true;
+            return this;
+        }
+
+        Rule custom(Check c) {
+            operands = Operands.CUSTOM;
+            check = c;
+            return this;
+        }
+
+        /** An extra check on options; the operand rule stays as it is. */
+        Rule also(Check c) {
+            check = c;
+            return this;
+        }
+    }
+
+    private static final class Args {
+        final Set<String> options = new HashSet<>();
+        final Map<String, String> values = new HashMap<>();
+        final List<Word> operands = new ArrayList<>();
+        boolean piped;
+
+        String text(int i) {
+            return operands.get(i).text();
+        }
+
+        int size() {
+            return operands.size();
+        }
+    }
+
+    private static final Map<String, Rule> RULES = rules();
+
+    private static Rule rule() {
+        return new Rule();
+    }
+
+    private static Rule reader(String flags) {
+        return rule().flags(flags).operands(Operands.PATHS, Integer.MAX_VALUE);
+    }
+
+    private static Map<String, Rule> rules() {
+        Map<String, Rule> m = new HashMap<>();
+
+        // files
+        m.put("cat", reader("AbeEnstTuv"));
+        m.put("head", reader("qv").value("nc", INT).longValue(INT, "lines", "bytes").numbers());
+        m.put("tail", reader("qv").value("nc", INT).longValue(INT, "lines", "bytes").numbers());
+        m.put("wc", reader("clmwL").longs("lines", "bytes", "words"));
+        m.put("tac", reader(""));
+        m.put("zcat", reader(""));
+        m.put("sort", reader("bdfghiMnrRsuVz").value("k", SORT_KEY).value("t", TEXT)
+                .longs("reverse", "unique", "numeric-sort", "human-numeric-sort", "version-sort"));
+        m.put("uniq", reader("cdui").value("fsw", INT).longs("count", "repeated", "unique")
+                .operands(Operands.PATHS, 1));
+        m.put("cut", reader("s").value("bcf", FIELDS).value("d", TEXT).longs("complement"));
+        m.put("tr", rule().flags("cCds").custom(a ->
+                !a.piped ? "'tr' needs piped input" : between(a, 1, 2, TEXT)));
+        m.put("od", reader("cbxv").value("A", Pattern.compile("[doxn]")).value("t", NAME).value("jN", INT)
+                .also(a -> a.operands.stream().anyMatch(w -> w.text().startsWith("+"))
+                        ? "'od' offsets must use an option" : null));
+        m.put("hexdump", reader("Cv").value("ns", INT));
+        m.put("cmp", rule().flags("bls").operands(Operands.PATHS, 2));
+        m.put("diff", rule().flags("uqbBwi").operands(Operands.PATHS, 2));
+        for (String sum : List.of("sha256sum", "sha1sum", "md5sum", "cksum")) {
+            m.put(sum, reader(sum.equals("cksum") ? "" : "bt"));
+        }
+        m.put("file", reader("bLi"));
+        m.put("stat", reader("Lft").value("c", TEXT).longValue(TEXT, "format"));
+        m.put("readlink", reader("efmn"));
+        m.put("realpath", reader("emsq"));
+        m.put("ls", rule().flags("1AaBbCcdFfGghHiklLmNnopQqrRSstuUvxX")
+                .longs("all", "almost-all", "full-time", "human-readable", "recursive", "reverse")
+                .longValue(TEXT, "time-style", "sort").operands(Operands.OPTIONAL_PATHS, Integer.MAX_VALUE));
+        m.put("df", rule().flags("ahHiklmPT").value("t", NAME).longs("total", "human-readable", "inodes")
+                .operands(Operands.OPTIONAL_PATHS, Integer.MAX_VALUE));
+        m.put("du", rule().flags("abchkmsxS").value("d", INT).longValue(INT, "max-depth")
+                .longs("human-readable", "summarize", "total", "apparent-size")
+                .operands(Operands.OPTIONAL_PATHS, Integer.MAX_VALUE));
+        m.put("basename", rule().custom(a -> between(a, 1, 2, TEXT)));
+        m.put("dirname", rule().custom(a -> between(a, 1, 1, TEXT)));
+
+        // output
+        m.put("true", rule());
+        m.put("false", rule());
+        m.put("sleep", rule().custom(a -> between(a, 1, 1, Pattern.compile("[0-9]|[1-5][0-9]|60"))));
+
+        // identity, processes and hardware
+        m.put("whoami", rule());
+        m.put("groups", rule());
+        m.put("arch", rule());
+        m.put("id", rule().flags("Ggnru").custom(a -> between(a, 0, 1, NAME)));
+        m.put("hostname", rule().flags("fsiIAd"));
+        m.put("uname", rule().flags("asnrvmpio").longs("all"));
+        m.put("uptime", rule().flags("ps"));
+        m.put("nproc", rule().longs("all"));
+        m.put("free", rule().flags("bkmghtwl"));
+        m.put("lsb_release", rule().flags("acdirs"));
+        m.put("ps", rule().flags("AaefFjlLTwxHmMy").value("oCpuU", TEXT).longValue(TEXT, "sort", "ppid")
+                .longs("no-headers", "forest").custom(a -> between(a, 0, 1, Pattern.compile("[auxwfjl]+"))));
+        m.put("pgrep", rule().flags("acflnox").value("uP", NAME).custom(a -> between(a, 0, 1, TEXT)));
+        m.put("pidof", rule().flags("sx").custom(a -> between(a, 1, 20, NAME)));
+        m.put("top", rule().flags("bHicS").value("n", Pattern.compile("[1-9]")).value("o", NAME).value("p", FIELDS)
+                .also(a -> a.options.contains("b") && a.values.containsKey("n")
+                        ? null : "'top' needs -b and -n with a count from 1 to 9"));
+        m.put("lscpu", rule());
+        m.put("lsmod", rule());
+        m.put("lsusb", rule().flags("tv"));
+        m.put("lspci", rule().flags("knvmtD"));
+        m.put("lsblk", rule().flags("abfilmnpPrtJSd").value("o", TEXT));
+        m.put("mount", rule());
+        m.put("findmnt", rule().flags("lnDrJ").value("ot", TEXT));
+        Pattern smallCount = Pattern.compile("[1-9][0-9]?");
+        m.put("vmstat", rule().flags("adsw").custom(a -> intervals(a, smallCount)));
+        m.put("iostat", rule().flags("cdxkmhNtz").custom(a -> intervals(a, smallCount)));
+
+        // network
+        m.put("ss", rule().flags("tulnpaexmis46HrwO"));
+        m.put("netstat", rule().flags("antulpreisgW46"));
+        m.put("arp", rule().flags("anev"));
+        m.put("route", rule().flags("ne"));
+        m.put("ifconfig", rule().flags("a").custom(a -> between(a, 0, 1, NAME)));
+        m.put("nslookup", rule().custom(a -> between(a, 1, 2, NAME)));
+        m.put("ping", rule().flags("nq46").value("c", Pattern.compile("[1-9]|1[0-9]|20"))
+                .value("wW", smallCount).value("I", NAME)
+                .custom(a -> a.values.containsKey("c")
+                        ? between(a, 1, 1, NAME) : "'ping' needs -c with a count from 1 to 20"));
+        m.put("getent", rule().custom(a -> {
+            if (a.size() < 1 || a.size() > 2
+                    || !Set.of("hosts", "ahosts", "passwd", "group", "services", "protocols", "networks")
+                    .contains(a.text(0))) {
+                return "this 'getent' form is not allowed";
+            }
+            return a.size() == 1 || NAME.matcher(a.text(1)).matches() ? null : "this 'getent' form is not allowed";
+        }));
+
+        // logs and services
+        m.put("dmesg", rule().flags("Txkurt").value("lf", TEXT)
+                .longs("ctime", "kernel", "userspace", "decode", "raw", "notime")
+                .longValue(TEXT, "level", "facility", "since", "until"));
+        m.put("journalctl", rule().flags("ebkrqxam").value("n", INT).value("uopStUg", TEXT)
+                .longs("no-pager", "utc", "list-boots", "disk-usage", "reverse", "quiet", "no-hostname", "dmesg",
+                        "system", "user", "boot", "all")
+                .longValue(INT, "lines")
+                .longValue(TEXT, "unit", "output", "priority", "since", "until", "identifier", "grep"));
+        m.put("systemctl", rule().flags("alq").value("n", INT).value("tp", TEXT)
+                .longs("no-pager", "all", "failed", "full", "plain", "no-legend", "quiet")
+                .longValue(INT, "lines").longValue(TEXT, "type", "state", "property")
+                .custom(ExecPolicy::systemctl));
+        m.put("timedatectl", rule().longs("no-pager").custom(a -> onlyWord(a, "timedatectl", "status", "show")));
+        m.put("hostnamectl", rule().longs("no-pager").custom(a -> onlyWord(a, "hostnamectl", "status")));
+        m.put("chronyc", rule().flags("n").custom(a -> a.size() == 1
+                ? onlyWord(a, "chronyc", "tracking", "sources", "sourcestats", "activity")
+                : "this 'chronyc' form is not allowed"));
+        m.put("ntpq", rule().flags("pn").also(a -> a.options.contains("p") ? null : "'ntpq' needs -p"));
+        m.put("ipsec", rule().custom(a -> a.size() == 1
+                ? onlyWord(a, "ipsec", "status", "statusall", "version") : "this 'ipsec' form is not allowed"));
+        m.put("sysctl", rule().flags("an").custom(a -> a.size() == 0 && !a.options.contains("a")
+                ? "'sysctl' needs a name or -a" : between(a, 0, 50, SYSCTL_NAME)));
+        return Map.copyOf(m);
+    }
+
+    private static final Set<String> SPECIAL = Set.of("echo", "printf", "which", "date", "grep", "egrep", "fgrep",
+            "find", "ip");
+
+    /** Where to go instead, for commands people are likely to try. */
+    private static final Map<String, String> HINTS = hints();
+
+    private static Map<String, String> hints() {
+        Map<String, String> m = new HashMap<>();
+        for (String v : List.of("cp", "mv", "tee", "install", "touch", "mkdir", "ln", "dd", "truncate", "scp",
+                "rsync", "sftp", "wget", "curl", "chmod", "chown", "tar", "unzip", "gzip", "gunzip")) {
+            m.put(v, "it can change files; use 'upload' to place a file");
+        }
+        for (String v : List.of("rm", "rmdir", "unlink", "shred")) {
+            m.put(v, "it deletes files; use 'remove'");
+        }
+        for (String v : List.of("reboot", "poweroff", "halt", "shutdown", "init", "telinit")) {
+            m.put(v, "use the separate 'reboot' command");
+        }
+        m.put("service", "use 'service restart'");
+        m.put("sudo", "use the --sudo option");
+        for (String v : List.of("sh", "bash", "dash", "ash", "zsh", "eval", "source", "exec", "xargs", "env",
+                "python", "python3", "perl", "awk", "sed")) {
+            m.put(v, "it can run or write anything, so it cannot be checked");
+        }
+        m.put("cd", "use absolute paths");
+        return Map.copyOf(m);
+    }
 
     private final RemotePathPolicy paths;
-    private final SafetyConfig cfg;
 
-    public ExecPolicy(RemotePathPolicy paths, SafetyConfig cfg) {
+    public ExecPolicy(RemotePathPolicy paths) {
         this.paths = paths;
-        this.cfg = cfg;
+    }
+
+    /** Names of every command {@code exec} may run, for help text and documentation. */
+    public static List<String> allowedCommands() {
+        List<String> all = new ArrayList<>(RULES.keySet());
+        all.addAll(SPECIAL);
+        all.sort(null);
+        return List.copyOf(all);
     }
 
     public Verdict evaluate(String command) {
-        Ctx ctx = new Ctx();
-        if (command == null || command.isBlank()) {
-            ctx.problem("empty command");
-        } else {
-            scan(command, ctx, 0, paths.startDir());
-        }
-        if (!ctx.problems.isEmpty()) {
-            return new Verdict(false, String.join("; ", ctx.problems.subList(0, Math.min(3, ctx.problems.size()))),
-                    ctx.overlay, ctx.writes);
-        }
-        return new Verdict(true, "ok", ctx.overlay, ctx.writes);
-    }
-
-    // ---------------------------------------------------------------- scanning
-
-    private static final class Ctx {
-        final List<String> problems = new ArrayList<>();
-        final List<String> writes = new ArrayList<>();
-        boolean overlay;
-
-        void problem(String p) {
-            if (!problems.contains(p)) {
-                problems.add(p);
+        try {
+            if (command == null || command.isBlank()) {
+                throw new Refused("the command is empty");
             }
-        }
-    }
-
-    private record Tok(String text, boolean dynamic, int kind) {
-        static final int WORD = 0;
-        static final int OUT = 1;
-        static final int IN = 2;
-    }
-
-    private static final class Seg {
-        final List<Tok> toks = new ArrayList<>();
-        boolean afterPipe;
-    }
-
-    private void scan(String cmd, Ctx ctx, int depth, String cwdStart) {
-        if (depth > 4) {
-            ctx.problem("command nesting is too deep to verify");
-            return;
-        }
-        List<Seg> segs = split(cmd, ctx, depth, cwdStart);
-        String[] cwd = {cwdStart};
-        for (Seg s : segs) {
-            analyse(s, ctx, depth, cwd);
-        }
-    }
-
-    /** Mutable scanner state for {@link #split}. */
-    private static final class Lex {
-        final List<Seg> segs = new ArrayList<>();
-        Seg cur = new Seg();
-        final StringBuilder buf = new StringBuilder();
-        boolean inTok;
-        boolean dyn;
-        boolean nextAfterPipe;
-
-        void flush() {
-            if (inTok) {
-                cur.toks.add(new Tok(buf.toString(), dyn, Tok.WORD));
+            if (command.length() > MAX_LENGTH) {
+                throw new Refused("the command is too long to check");
             }
-            buf.setLength(0);
-            inTok = false;
-            dyn = false;
-        }
-
-        void endSegment(boolean pipeFollows) {
-            flush();
-            cur.afterPipe = nextAfterPipe;
-            segs.add(cur);
-            cur = new Seg();
-            nextAfterPipe = pipeFollows;
+            for (Cmd c : new Lexer(command).parse()) {
+                check(c);
+            }
+            return new Verdict(true, "ok");
+        } catch (Refused e) {
+            return new Verdict(false, e.getMessage());
         }
     }
 
-    private List<Seg> split(String s, Ctx ctx, int depth, String cwd) {
-        Lex x = new Lex();
-        int n = s.length();
-        for (int i = 0; i < n; i++) {
+    private static final class Refused extends Exception {
+        private static final long serialVersionUID = 1L;
+
+        Refused(String reason) {
+            super(reason, null, false, false);
+        }
+    }
+
+    // ---------------------------------------------------------------- shell syntax
+
+    /** One shell word after quote removal. {@code glob} means it has an unquoted wildcard. */
+    private record Word(String text, boolean glob) {
+    }
+
+    private record Cmd(List<Word> words, boolean piped) {
+    }
+
+    private static final class Lexer {
+        private static final List<String> REDIRECTS = List.of("2>/dev/null", ">/dev/null", "2>&1");
+
+        private final String s;
+        private final List<Cmd> cmds = new ArrayList<>();
+        private List<Word> words = new ArrayList<>();
+        private final StringBuilder buf = new StringBuilder();
+        private boolean inWord;
+        private boolean glob;
+        private boolean piped;
+        /** An operator was read that needs another command after it. */
+        private boolean pending;
+
+        Lexer(String s) {
+            this.s = s;
+        }
+
+        List<Cmd> parse() throws Refused {
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (Character.isISOControl(c) && c != '\n' && c != '\t') {
+                    throw new Refused("control characters are not allowed");
+                }
+            }
+            int i = 0;
+            while (i < s.length()) {
+                i = step(i);
+            }
+            endWord();
+            if (!words.isEmpty()) {
+                endCommand();
+            } else if (pending) {
+                throw new Refused("the command is incomplete");
+            }
+            if (cmds.isEmpty()) {
+                throw new Refused("the command is empty");
+            }
+            return cmds;
+        }
+
+        /** Handles the character at {@code i} and returns the next index. */
+        private int step(int i) throws Refused {
             char c = s.charAt(i);
+            if (!inWord) {
+                for (String r : REDIRECTS) {
+                    if (s.startsWith(r, i) && isBoundary(i + r.length())) {
+                        if (words.isEmpty()) {
+                            throw new Refused("a redirect needs a command before it");
+                        }
+                        return i + r.length();
+                    }
+                }
+            }
             switch (c) {
-                case '\'' -> {
-                    x.inTok = true;
-                    int j = s.indexOf('\'', i + 1);
-                    if (j < 0) {
-                        ctx.problem("unbalanced quote");
-                        return x.segs;
-                    }
-                    x.buf.append(s, i + 1, j);
-                    i = j;
-                }
-                case '"' -> {
-                    x.inTok = true;
-                    i++;
-                    boolean closed = false;
-                    while (i < n) {
-                        char d = s.charAt(i);
-                        if (d == '"') {
-                            closed = true;
-                            break;
-                        }
-                        if (d == '\\' && i + 1 < n && "\"\\$`".indexOf(s.charAt(i + 1)) >= 0) {
-                            x.buf.append(s.charAt(i + 1));
-                            i += 2;
-                            continue;
-                        }
-                        if (d == '`') {
-                            ctx.problem("backtick substitution is not allowed, use $(...)");
-                            return x.segs;
-                        }
-                        if (d == '$' && i + 1 < n && s.charAt(i + 1) == '(') {
-                            int end = matchParen(s, i + 1);
-                            if (end < 0) {
-                                ctx.problem("unbalanced $(");
-                                return x.segs;
-                            }
-                            scan(s.substring(i + 2, end), ctx, depth + 1, cwd);
-                            x.buf.append('\u0001');
-                            x.dyn = true;
-                            i = end + 1;
-                            continue;
-                        }
-                        if (d == '$') {
-                            x.dyn = true;
-                        }
-                        x.buf.append(d);
-                        i++;
-                    }
-                    if (!closed) {
-                        ctx.problem("unbalanced quote");
-                        return x.segs;
+                case ' ', '\t' -> endWord();
+                case '\n' -> {
+                    endWord();
+                    if (!words.isEmpty()) {
+                        endCommand();
+                        piped = false;
                     }
                 }
-                case '\\' -> {
-                    x.inTok = true;
-                    if (i + 1 < n) {
-                        if (s.charAt(i + 1) != '\n') {
-                            x.buf.append(s.charAt(i + 1));
-                        }
-                        i++;
-                    }
+                case ';' -> {
+                    endWord();
+                    requireCommand();
+                    endCommand();
+                    piped = false;
                 }
-                case '$' -> {
-                    x.inTok = true;
-                    if (i + 1 < n && s.charAt(i + 1) == '(') {
-                        int end = matchParen(s, i + 1);
-                        if (end < 0) {
-                            ctx.problem("unbalanced $(");
-                            return x.segs;
-                        }
-                        if (!(i + 2 < n && s.charAt(i + 2) == '(')) {
-                            scan(s.substring(i + 2, end), ctx, depth + 1, cwd);
-                        }
-                        x.buf.append('\u0001');
-                        x.dyn = true;
-                        i = end;
-                    } else {
-                        x.dyn = true;
-                        x.buf.append(c);
-                    }
-                }
-                case '`' -> {
-                    ctx.problem("backtick substitution is not allowed, use $(...)");
-                    return x.segs;
-                }
-                case '<' -> {
-                    if (i + 1 < n && s.charAt(i + 1) == '<') {
-                        ctx.problem("here-documents are not allowed; upload a script to /tmp and run it");
-                        return x.segs;
-                    }
-                    if (i + 1 < n && s.charAt(i + 1) == '(') {
-                        ctx.problem("process substitution is not allowed");
-                        return x.segs;
-                    }
-                    x.flush();
-                    x.cur.toks.add(new Tok("<", false, Tok.IN));
-                }
-                case '>' -> {
-                    if (x.inTok && x.buf.length() > 0 && x.buf.chars().allMatch(Character::isDigit)) {
-                        x.buf.setLength(0);
-                        x.inTok = false;
-                        x.dyn = false;
-                    }
-                    x.flush();
-                    if (i + 1 < n && s.charAt(i + 1) == '&') {
-                        i++;
-                        while (i + 1 < n && (Character.isDigit(s.charAt(i + 1)) || s.charAt(i + 1) == '-')) {
-                            i++;
-                        }
-                    } else {
-                        if (i + 1 < n && (s.charAt(i + 1) == '>' || s.charAt(i + 1) == '|')) {
-                            i++;
-                        }
-                        x.cur.toks.add(new Tok(">", false, Tok.OUT));
-                    }
-                }
-                case ';', '\n', '(', ')' -> x.endSegment(false);
                 case '&' -> {
-                    if (i + 1 < n && s.charAt(i + 1) == '&') {
-                        i++;
+                    if (!s.startsWith("&&", i)) {
+                        throw new Refused("background commands are not allowed");
                     }
-                    x.endSegment(false);
+                    operator(false);
+                    return i + 2;
                 }
                 case '|' -> {
-                    boolean or = i + 1 < n && s.charAt(i + 1) == '|';
-                    if (or) {
-                        i++;
-                    }
-                    x.endSegment(!or);
+                    boolean or = s.startsWith("||", i);
+                    operator(!or);
+                    return i + (or ? 2 : 1);
                 }
-                case ' ', '\t', '\r' -> x.flush();
-                case '#' -> {
-                    if (!x.inTok) {
-                        int nl = s.indexOf('\n', i);
-                        i = nl < 0 ? n : nl - 1;
-                    } else {
-                        x.buf.append(c);
+                case '\'' -> {
+                    int end = s.indexOf('\'', i + 1);
+                    if (end < 0) {
+                        throw new Refused("a quote is not closed");
                     }
+                    inWord = true;
+                    buf.append(s, i + 1, end);
+                    return end + 1;
+                }
+                case '"' -> {
+                    return doubleQuoted(i + 1);
+                }
+                case '\\' -> {
+                    if (i + 1 >= s.length() || s.charAt(i + 1) == '\n') {
+                        throw new Refused("a line continuation is not allowed");
+                    }
+                    inWord = true;
+                    buf.append(s.charAt(i + 1));
+                    return i + 2;
+                }
+                case '$', '`' -> throw new Refused("variables and command substitution are not allowed");
+                case '<', '>' -> throw new Refused(
+                        "only the redirects 2>/dev/null, >/dev/null and 2>&1 are allowed; use 'upload' to write a file");
+                case '(', ')', '{', '}', '#', '!', '~' -> throw new Refused(
+                        "shell syntax that cannot be checked; put special characters in single quotes");
+                case '*', '?', '[' -> {
+                    if (!inWord) {
+                        throw new Refused("a wildcard may not start a word; put a folder before it or quote it");
+                    }
+                    glob = true;
+                    buf.append(c);
                 }
                 default -> {
-                    x.inTok = true;
-                    x.buf.append(c);
+                    inWord = true;
+                    buf.append(c);
                 }
             }
+            return i + 1;
         }
-        x.endSegment(false);
-        return x.segs;
-    }
 
-    private static int matchParen(String s, int open) {
-        int depth = 0;
-        for (int i = open; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '\'') {
-                int j = s.indexOf('\'', i + 1);
-                if (j < 0) {
-                    return -1;
+        private int doubleQuoted(int i) throws Refused {
+            inWord = true;
+            while (i < s.length()) {
+                char c = s.charAt(i);
+                if (c == '"') {
+                    return i + 1;
                 }
-                i = j;
-            } else if (c == '(') {
-                depth++;
-            } else if (c == ')') {
-                depth--;
-                if (depth == 0) {
-                    return i;
+                if (c == '$' || c == '`') {
+                    throw new Refused("variables and command substitution are not allowed; use single quotes");
                 }
-            }
-        }
-        return -1;
-    }
-
-    // ---------------------------------------------------------------- analysis
-
-    private void analyse(Seg seg, Ctx ctx, int depth, String[] cwd) {
-        List<Tok> words = new ArrayList<>();
-        List<Tok> t = seg.toks;
-        for (int i = 0; i < t.size(); i++) {
-            Tok k = t.get(i);
-            if (k.kind() == Tok.OUT) {
-                if (i + 1 >= t.size()) {
-                    ctx.problem("redirect without a target");
-                } else {
-                    Tok target = t.get(++i);
-                    String x = target.text();
-                    if (!(x.equals("/dev/null") || x.equals("/dev/stderr") || x.equals("/dev/stdout"))) {
-                        checkWritePath(target, ctx, cwd[0], "redirect to");
+                if (c == '\\' && i + 1 < s.length()) {
+                    char n = s.charAt(i + 1);
+                    if (n == '\n') {
+                        throw new Refused("a line continuation is not allowed");
+                    }
+                    if (n == '"' || n == '\\' || n == '$' || n == '`') {
+                        buf.append(n);
+                        i += 2;
+                        continue;
                     }
                 }
-            } else if (k.kind() == Tok.IN) {
-                i++; // input file: a read
-            } else {
-                words.add(k);
+                buf.append(c);
+                i++;
+            }
+            throw new Refused("a quote is not closed");
+        }
+
+        private boolean isBoundary(int i) {
+            return i >= s.length() || " \t\n;|&".indexOf(s.charAt(i)) >= 0;
+        }
+
+        private void operator(boolean pipe) throws Refused {
+            endWord();
+            requireCommand();
+            endCommand();
+            piped = pipe;
+            pending = true;
+        }
+
+        private void requireCommand() throws Refused {
+            if (words.isEmpty()) {
+                throw new Refused("a separator needs a command before it");
             }
         }
-        int idx = 0;
-        while (idx < words.size() && ASSIGN.matcher(words.get(idx).text()).matches()) {
-            idx++;
-        }
-        while (idx < words.size() && SKIP_KEYWORDS.contains(words.get(idx).text())) {
-            String kw = words.get(idx).text();
-            idx++;
-            if (kw.equals("sudo") || kw.equals("env") || kw.equals("exec") || kw.equals("command")) {
-                while (idx < words.size() && (words.get(idx).text().startsWith("-")
-                        || (kw.equals("env") && ASSIGN.matcher(words.get(idx).text()).matches()))) {
-                    idx++;
-                }
-            } else if (kw.equals("timeout") && idx < words.size()) {
-                idx++; // the duration
+
+        private void endWord() {
+            if (inWord) {
+                words.add(new Word(buf.toString(), glob));
             }
+            buf.setLength(0);
+            inWord = false;
+            glob = false;
         }
-        if (idx >= words.size()) {
-            return;
+
+        private void endCommand() {
+            cmds.add(new Cmd(words, piped));
+            words = new ArrayList<>();
+            pending = false;
         }
-        Tok verbTok = words.get(idx);
-        String verbRaw = verbTok.text();
-        if (LOOP_KEYWORDS.contains(verbRaw)) {
-            return;
-        }
-        List<Tok> args = words.subList(idx + 1, words.size());
-        String verb = verbRaw;
-        if (verb.contains("/")) {
-            String dir = verb.substring(0, verb.lastIndexOf('/'));
-            if (dir.equals("/bin") || dir.equals("/usr/bin") || dir.equals("/sbin") || dir.equals("/usr/sbin")) {
-                verb = verb.substring(verb.lastIndexOf('/') + 1);
-            } else {
-                ctx.problem("running '" + verbRaw + "' directly is not allowed; use 'sh <script under /tmp>'");
-                return;
-            }
-        }
-        if (verbTok.dynamic()) {
-            ctx.problem("a command name built from a variable cannot be verified");
-            return;
-        }
-        if (cfg.extraVerbs().contains(verb)) {
-            return;
-        }
-        if (SHELLS.contains(verb)) {
-            shell(verb, args, seg, ctx, depth, cwd);
-            return;
-        }
-        if (POWER_VERBS.contains(verb)) {
-            if (!cfg.confirmReboot()) {
-                ctx.problem("'" + verb + "' needs --confirm-reboot");
-            }
-            return;
-        }
-        if (ALWAYS_REFUSED.contains(verb) || verb.startsWith("mkfs") || verb.startsWith("fsck.")) {
-            ctx.problem("'" + verb + "' is not allowed (filesystem, boot or unverifiable command)");
-            return;
-        }
-        String c0 = cwd[0];
+    }
+
+    // ---------------------------------------------------------------- command checks
+
+    private void check(Cmd c) throws Refused {
+        String verb = verb(c.words().get(0));
+        List<Word> rest = c.words().subList(1, c.words().size());
         switch (verb) {
-            case "mount" -> {
-                if (!args.isEmpty()) {
-                    ctx.problem("'mount' with arguments is not allowed (no remount, ever)");
+            case "echo" -> noGlobs(verb, rest);
+            case "printf" -> {
+                noGlobs(verb, rest);
+                if (rest.isEmpty() || rest.get(0).text().startsWith("-")) {
+                    throw new Refused("'printf' needs a format that does not start with '-'");
                 }
             }
-            case "cp" -> copyLike(args, ctx, c0, false);
-            case "install" -> copyLike(args, ctx, c0, hasFlag(args, "-d"));
-            case "mv" -> allPaths(args, ctx, c0, Set.of(), "move");
-            case "ln" -> lastPath(args, ctx, c0);
-            case "tee" -> allPaths(args, ctx, c0, Set.of(), "tee");
-            case "rm", "rmdir", "mkdir", "touch", "unlink", "shred" -> allPaths(args, ctx, c0, Set.of(), verb);
-            case "truncate" -> allPaths(args, ctx, c0, Set.of("-s", "--size", "-r", "--reference"), verb);
-            case "mktemp" -> mktemp(args, ctx, c0);
-            case "chmod", "chown", "chgrp" -> chmodLike(verb, args, ctx, c0);
-            case "gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz" -> {
-                if (!hasFlag(args, "-c") && !hasFlag(args, "-t") && !hasFlag(args, "-l")) {
-                    allPaths(args, ctx, c0, Set.of(), verb);
-                }
+            case "which" -> {
+                noGlobs(verb, rest);
+                requireAll(verb, rest, NAME);
             }
-            case "tar" -> tar(args, ctx, c0);
-            case "unzip" -> unzip(args, ctx, c0);
-            case "dd" -> dd(args, ctx, c0);
-            case "sed" -> sed(args, ctx, c0);
-            case "awk", "gawk", "mawk" -> awk(args, ctx);
-            case "find" -> find(args, ctx);
-            case "systemctl" -> systemctl(args, ctx);
-            case "journalctl" -> {
-                for (Tok a : args) {
-                    String x = a.text();
-                    if (x.startsWith("--vacuum") || x.equals("--rotate") || x.equals("--flush")
-                            || x.equals("--relinquish-var")) {
-                        ctx.problem("journalctl " + x + " writes to the overlay");
-                    }
-                }
-            }
-            case "dmesg" -> {
-                for (Tok a : args) {
-                    String x = a.text();
-                    if (x.equals("-c") || x.equals("-C") || x.equals("--clear") || x.equals("--read-clear")) {
-                        ctx.problem("dmesg clear is not allowed (it removes the evidence)");
-                    }
-                }
-            }
-            case "timedatectl" -> {
-                for (Tok a : args) {
-                    if (a.text().startsWith("set-")) {
-                        ctx.problem("timedatectl " + a.text() + " changes the system");
-                    }
-                }
-            }
-            case "ip", "ifconfig", "route", "sysctl", "hwclock", "ipsec", "top" -> mutating(verb, args, ctx);
-            case "cd" -> {
-                if (args.isEmpty()) {
-                    cwd[0] = paths.startDir();
-                } else if (args.get(0).dynamic()) {
-                    cwd[0] = null;
-                } else {
-                    cwd[0] = RemotePathPolicy.resolve(c0 == null ? paths.startDir() : c0,
-                            args.get(0).text());
-                }
-            }
-            default -> {
-                if (!READ_VERBS.contains(verb)) {
-                    ctx.problem("'" + verb + "' is not on the allowed command list "
-                            + "(add it to RTU_EXEC_EXTRA_VERBS only if it never writes)");
-                }
-            }
+            case "date" -> date(rest);
+            case "grep", "egrep", "fgrep" -> grep(verb, rest, c.piped());
+            case "find" -> find(rest);
+            case "ip" -> ip(rest);
+            default -> standard(verb, RULES.get(verb), rest, c.piped());
         }
     }
 
-    private void shell(String verb, List<Tok> args, Seg seg, Ctx ctx, int depth, String[] cwd) {
-        int i = 0;
-        while (i < args.size() && args.get(i).text().startsWith("-") && !args.get(i).text().equals("-c")) {
-            i++;
-        }
-        if (i < args.size() && args.get(i).text().equals("-c")) {
-            if (i + 1 >= args.size() || args.get(i + 1).dynamic()) {
-                ctx.problem("'" + verb + " -c' script cannot be verified");
-                return;
-            }
-            scan(args.get(i + 1).text(), ctx, depth + 1, cwd[0] == null ? "/unknown" : cwd[0]);
-            return;
-        }
-        if (i >= args.size()) {
-            ctx.problem(seg.afterPipe ? "piping into a shell is not allowed" : "interactive shells are not allowed");
-            return;
-        }
-        Tok script = args.get(i);
-        String resolved = (script.dynamic() || cwd[0] == null) ? null : RemotePathPolicy.resolve(cwd[0], script.text());
-        if (resolved == null || !RemotePathPolicy.under(resolved, SafetyConfig.TMP)) {
-            ctx.problem("scripts may only be run from /tmp (upload the script there first)");
-        }
-    }
-
-    private void copyLike(List<Tok> args, Ctx ctx, String cwd, boolean allArgs) {
-        List<Tok> plain = new ArrayList<>();
-        Tok targetDir = null;
-        for (int i = 0; i < args.size(); i++) {
-            String a = args.get(i).text();
-            if (a.equals("-t") && i + 1 < args.size()) {
-                targetDir = args.get(++i);
-            } else if (a.startsWith("--target-directory=")) {
-                targetDir = new Tok(a.substring(a.indexOf('=') + 1), args.get(i).dynamic(), Tok.WORD);
-            } else if (a.equals("-m") || a.equals("-o") || a.equals("-g")) {
-                i++;
-            } else if (!a.startsWith("-")) {
-                plain.add(args.get(i));
-            }
-        }
-        if (targetDir != null) {
-            checkWritePath(targetDir, ctx, cwd, "copy into");
-        } else if (allArgs) {
-            for (Tok p : plain) {
-                checkWritePath(p, ctx, cwd, "create");
-            }
-        } else if (plain.size() >= 2) {
-            checkWritePath(plain.get(plain.size() - 1), ctx, cwd, "copy to");
-        } else {
-            ctx.problem("cp/install needs a source and a destination");
-        }
-    }
-
-    private void lastPath(List<Tok> args, Ctx ctx, String cwd) {
-        List<Tok> plain = new ArrayList<>();
-        for (Tok a : args) {
-            if (!a.text().startsWith("-")) {
-                plain.add(a);
-            }
-        }
-        if (plain.isEmpty()) {
-            ctx.problem("ln without a path cannot be verified");
-            return;
-        }
-        checkWritePath(plain.get(plain.size() - 1), ctx, cwd, "link at");
-    }
-
-    private void allPaths(List<Tok> args, Ctx ctx, String cwd, Set<String> optionsWithValue, String what) {
-        boolean any = false;
-        for (int i = 0; i < args.size(); i++) {
-            String a = args.get(i).text();
-            if (optionsWithValue.contains(a)) {
-                i++;
-            } else if (!a.equals("--") && !a.startsWith("-")) {
-                checkWritePath(args.get(i), ctx, cwd, what);
-                any = true;
-            }
-        }
-        if (!any && !what.equals("tee")) {
-            ctx.problem("'" + what + "' without a path cannot be verified");
-        }
-    }
-
-    private void mktemp(List<Tok> args, Ctx ctx, String cwd) {
-        boolean dirGiven = false;
-        for (int i = 0; i < args.size(); i++) {
-            String a = args.get(i).text();
-            if ((a.equals("-p") || a.equals("--tmpdir")) && i + 1 < args.size()) {
-                checkWritePath(args.get(++i), ctx, cwd, "mktemp in");
-                dirGiven = true;
-            } else if (!a.startsWith("-")) {
-                checkWritePath(args.get(i), ctx, cwd, "mktemp");
-                dirGiven = true;
-            }
-        }
-        if (!dirGiven) {
-            ctx.writes.add("/tmp");
-        }
-    }
-
-    private void chmodLike(String verb, List<Tok> args, Ctx ctx, String cwd) {
-        List<Tok> plain = new ArrayList<>();
-        for (Tok a : args) {
-            if (!a.text().startsWith("-")) {
-                plain.add(a);
-            }
-        }
-        if (plain.size() < 2) {
-            ctx.problem("'" + verb + "' needs a mode/owner and a path");
-            return;
-        }
-        String mode = plain.get(0).text();
-        if (verb.equals("chmod") && worldWritable(mode)) {
-            ctx.problem("chmod " + mode + " makes files writable by everyone and is not allowed");
-        }
-        for (Tok p : plain.subList(1, plain.size())) {
-            checkWritePath(p, ctx, cwd, verb);
-        }
-    }
-
-    static boolean worldWritable(String mode) {
-        if (WORLD_WRITABLE_NUMERIC.matcher(mode).matches()) {
-            return "2367".indexOf(mode.charAt(mode.length() - 1)) >= 0;
-        }
-        return mode.contains("o+w") || mode.contains("a+w") || mode.contains("ugo+w") || mode.contains("a=rwx")
-                || mode.contains("o=rwx") || mode.contains("o=rw");
-    }
-
-    private void tar(List<Tok> args, Ctx ctx, String cwd) {
-        boolean create = false;
-        boolean extract = false;
-        String file = null;
-        String dir = null;
-        for (int i = 0; i < args.size(); i++) {
-            String a = args.get(i).text();
-            if (a.equals("-C") && i + 1 < args.size()) {
-                dir = args.get(++i).text();
-            } else if (a.equals("-f") && i + 1 < args.size()) {
-                file = args.get(++i).text();
-            } else if (a.startsWith("--file=")) {
-                file = a.substring(7);
-            } else if (a.equals("--extract")) {
-                extract = true;
-            } else if (a.equals("--create")) {
-                create = true;
-            } else if (!a.startsWith("--") && (a.startsWith("-") || i == 0)) {
-                String f = a.startsWith("-") ? a.substring(1) : a;
-                extract |= f.contains("x");
-                create |= f.contains("c");
-                if (f.contains("f") && i + 1 < args.size() && file == null) {
-                    file = args.get(++i).text();
-                }
-            }
-        }
-        if (extract) {
-            checkWritePath(new Tok(dir == null ? cwd : dir, false, Tok.WORD), ctx, cwd, "extract into");
-        }
-        if (create && file != null && !file.equals("-")) {
-            checkWritePath(new Tok(file, false, Tok.WORD), ctx, cwd, "create archive");
-        }
-    }
-
-    private void unzip(List<Tok> args, Ctx ctx, String cwd) {
-        if (hasFlag(args, "-l") || hasFlag(args, "-p") || hasFlag(args, "-t")) {
-            return;
-        }
-        String dir = cwd;
-        for (int i = 0; i + 1 < args.size(); i++) {
-            if (args.get(i).text().equals("-d")) {
-                dir = args.get(i + 1).text();
-            }
-        }
-        checkWritePath(new Tok(dir, false, Tok.WORD), ctx, cwd, "unzip into");
-    }
-
-    private void dd(List<Tok> args, Ctx ctx, String cwd) {
-        for (Tok a : args) {
-            if (a.text().startsWith("of=")) {
-                String dest = a.text().substring(3);
-                if (dest.startsWith("/dev/") && !dest.equals("/dev/null")) {
-                    ctx.problem("dd to a device is never allowed");
-                } else if (!dest.equals("/dev/null")) {
-                    checkWritePath(new Tok(dest, a.dynamic(), Tok.WORD), ctx, cwd, "dd to");
-                }
-            }
-        }
-    }
-
-    private void sed(List<Tok> args, Ctx ctx, String cwd) {
-        boolean inPlace = false;
-        boolean scriptGiven = false;
-        List<Tok> files = new ArrayList<>();
-        for (int i = 0; i < args.size(); i++) {
-            String a = args.get(i).text();
-            if (a.startsWith("-i") || a.equals("--in-place") || a.startsWith("--in-place=")) {
-                inPlace = true;
-            } else if (a.equals("-e") || a.equals("-f") || a.equals("--expression") || a.equals("--file")) {
-                scriptGiven = true;
-                i++;
-            } else if (!a.startsWith("-")) {
-                files.add(args.get(i));
-            }
-        }
-        if (!inPlace) {
-            return;
-        }
-        if (!scriptGiven && !files.isEmpty()) {
-            files = files.subList(1, files.size());
-        }
-        if (files.isEmpty()) {
-            ctx.problem("sed -i without a file cannot be verified");
-        }
-        for (Tok f : files) {
-            checkWritePath(f, ctx, cwd, "sed -i on");
-        }
-    }
-
-    private void awk(List<Tok> args, Ctx ctx) {
-        for (Tok a : args) {
-            String x = a.text();
-            if (x.equals("-i") || x.contains("system(") || x.contains("print >") || x.contains("printf >")
-                    || x.contains("| \"") || x.contains("close(")) {
-                ctx.problem("an awk script that can write or run commands is not allowed");
-            }
-        }
-    }
-
-    private void find(List<Tok> args, Ctx ctx) {
-        for (Tok a : args) {
-            switch (a.text()) {
-                case "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls", "-fprint0" ->
-                        ctx.problem("find " + a.text() + " can modify files and is not allowed");
-                default -> {
-                }
-            }
-        }
-    }
-
-    private void systemctl(List<Tok> args, Ctx ctx) {
-        String sub = null;
-        for (Tok a : args) {
-            if (!a.text().startsWith("-")) {
-                sub = a.text();
+    private static String verb(Word w) throws Refused {
+        String v = w.text();
+        for (String dir : List.of("/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/")) {
+            if (v.startsWith(dir)) {
+                v = v.substring(dir.length());
                 break;
             }
         }
-        if (sub == null || SYSTEMCTL_READ.contains(sub) || SYSTEMCTL_SERVICE.contains(sub)) {
-            return;
-        }
-        if (SYSTEMCTL_POWER.contains(sub)) {
-            if (!cfg.confirmReboot()) {
-                ctx.problem("systemctl " + sub + " needs --confirm-reboot");
+        if (!w.glob() && VERB.matcher(v).matches()) {
+            if (RULES.containsKey(v) || SPECIAL.contains(v)) {
+                return v;
             }
-            return;
+            String hint = HINTS.get(v);
+            if (hint != null) {
+                throw new Refused("'" + v + "' is not allowed: " + hint);
+            }
         }
-        ctx.problem("systemctl " + sub + " writes unit links under /etc and is not allowed");
+        throw new Refused("this command is not on the read-only list (see docs/SAFETY.md)");
     }
 
-    private void mutating(String verb, List<Tok> args, Ctx ctx) {
-        for (Tok a : args) {
-            if (CHANGING_WORDS.contains(a.text()) || (verb.equals("sysctl") && a.text().contains("="))) {
-                ctx.problem("'" + verb + " " + a.text() + "' changes the system and is not allowed");
+    private void standard(String verb, Rule r, List<Word> words, boolean piped) throws Refused {
+        Args a = parse(verb, r, words, piped);
+        if (a.size() > r.max) {
+            throw new Refused("'" + verb + "' has too many arguments");
+        }
+        switch (r.operands) {
+            case NONE -> {
+                if (a.size() > 0) {
+                    throw new Refused("'" + verb + "' is allowed only without arguments"
+                            + (verb.equals("mount") ? "; mounting is never allowed" : ""));
+                }
+            }
+            case PATHS -> readable(verb, a.operands, piped, true);
+            case OPTIONAL_PATHS -> readable(verb, a.operands, piped, false);
+            case CUSTOM -> noGlobs(verb, a.operands);
+        }
+        String why = r.check == null ? null : r.check.refuse(a);
+        if (why != null) {
+            throw new Refused(why);
+        }
+    }
+
+    private static Args parse(String verb, Rule r, List<Word> words, boolean piped) throws Refused {
+        Args a = new Args();
+        a.piped = piped;
+        boolean optionsDone = false;
+        for (int i = 0; i < words.size(); i++) {
+            Word w = words.get(i);
+            String t = w.text();
+            if (optionsDone || !t.startsWith("-") || t.equals("-")) {
+                a.operands.add(w);
+                continue;
+            }
+            if (w.glob()) {
+                throw new Refused("a wildcard in an option is not allowed");
+            }
+            if (t.equals("--")) {
+                optionsDone = true;
+            } else if (t.startsWith("--")) {
+                int eq = t.indexOf('=');
+                String name = eq < 0 ? t.substring(2) : t.substring(2, eq);
+                if (eq < 0 && r.longFlags.contains(name)) {
+                    a.options.add(name);
+                    continue;
+                }
+                Pattern format = r.longValues.get(name);
+                if (format == null) {
+                    throw new Refused("'" + verb + "' has a long option that is not allowed (write names in full)");
+                }
+                String value = eq >= 0 ? t.substring(eq + 1) : value(verb, words, ++i);
+                requireFormat(verb, value, format);
+                a.values.put(name, value);
+            } else if (r.numberFlag && NUMBER_FLAG.matcher(t).matches()) {
+                a.options.add("number");
+            } else {
+                for (int j = 1; j < t.length(); j++) {
+                    char f = t.charAt(j);
+                    if (r.flags.indexOf(f) >= 0) {
+                        a.options.add(String.valueOf(f));
+                        continue;
+                    }
+                    Pattern format = r.shortValues.get(f);
+                    if (format == null) {
+                        throw new Refused("'" + verb + "' has a short option that is not allowed");
+                    }
+                    String value = j + 1 < t.length() ? t.substring(j + 1) : value(verb, words, ++i);
+                    requireFormat(verb, value, format);
+                    a.values.put(String.valueOf(f), value);
+                    break;
+                }
+            }
+        }
+        return a;
+    }
+
+    private static String value(String verb, List<Word> words, int i) throws Refused {
+        if (i >= words.size()) {
+            throw new Refused("'" + verb + "' has an option without its value");
+        }
+        if (words.get(i).glob()) {
+            throw new Refused("a wildcard in an option value is not allowed; quote it");
+        }
+        return words.get(i).text();
+    }
+
+    private static void requireFormat(String verb, String value, Pattern format) throws Refused {
+        if (!format.matcher(value).matches()) {
+            throw new Refused("'" + verb + "' has an option value that is not allowed");
+        }
+    }
+
+    private static void noGlobs(String verb, List<Word> words) throws Refused {
+        for (Word w : words) {
+            if (w.glob()) {
+                throw new Refused("a wildcard is not allowed here for '" + verb + "'; quote it");
             }
         }
     }
 
-    private static boolean hasFlag(List<Tok> args, String flag) {
-        for (Tok a : args) {
-            if (a.text().equals(flag)) {
-                return true;
+    private static void requireAll(String verb, List<Word> words, Pattern format) throws Refused {
+        if (words.isEmpty()) {
+            throw new Refused("'" + verb + "' needs an argument");
+        }
+        for (Word w : words) {
+            if (!format.matcher(w.text()).matches()) {
+                throw new Refused("'" + verb + "' has an argument that is not allowed");
             }
         }
-        return false;
     }
 
-    // ---------------------------------------------------------------- path checks
-
-    private void checkWritePath(Tok tok, Ctx ctx, String cwd, String what) {
-        String text = tok.text();
-        if (tok.dynamic()) {
-            ctx.problem(what + ": a path built from a variable or command output cannot be verified");
-            return;
+    private static String between(Args a, int min, int max, Pattern format) {
+        if (a.size() < min || a.size() > max) {
+            return "the number of arguments is not allowed for this command";
         }
-        if (cwd == null) {
-            ctx.problem(what + " " + text + ": the working directory is unknown");
-            return;
-        }
-        String resolved = RemotePathPolicy.resolve(cwd, text);
-        if (resolved != null) {
-            int lastSlash = resolved.lastIndexOf('/');
-            String parent = lastSlash <= 0 ? "" : resolved.substring(0, lastSlash);
-            if (parent.matches(".*[*?\\[].*")) {
-                ctx.problem(what + " " + text + ": a wildcard in a folder name cannot be verified");
-                return;
+        for (Word w : a.operands) {
+            if (!format.matcher(w.text()).matches()) {
+                return "an argument is not allowed for this command";
             }
         }
-        RemotePathPolicy.Decision d = paths.checkWrite(resolved, -1);
-        if (!d.allowed()) {
-            ctx.problem(what + " " + text + ": " + d.reason());
+        return null;
+    }
+
+    /** A delay without a count would run forever. */
+    private static String intervals(Args a, Pattern count) {
+        return a.size() == 0 || a.size() == 2 ? between(a, 0, 2, count) : "give both an interval and a count";
+    }
+
+    private static String onlyWord(Args a, String verb, String... words) {
+        return a.size() == 0 || (a.size() == 1 && Set.of(words).contains(a.text(0)))
+                ? null : "this '" + verb + "' form is not allowed; only read-only forms are";
+    }
+
+    private static final Set<String> SYSTEMCTL_READ = Set.of(
+            "status", "is-active", "is-enabled", "is-failed", "show", "cat", "list-units", "list-unit-files",
+            "list-timers", "list-dependencies", "list-sockets", "list-jobs", "get-default");
+
+    private static String systemctl(Args a) {
+        if (a.size() == 0) {
+            return null;
+        }
+        String sub = a.text(0);
+        if (Set.of("reboot", "poweroff", "halt", "kexec", "rescue", "emergency").contains(sub)) {
+            return "use the separate 'reboot' command";
+        }
+        if (!SYSTEMCTL_READ.contains(sub)) {
+            return "'systemctl' may only read state; use 'service restart' to restart a service";
+        }
+        for (int i = 1; i < a.size(); i++) {
+            if (!UNIT.matcher(a.text(i)).matches()) {
+                return "a unit name is not allowed";
+            }
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------------- commands with their own grammar
+
+    private static void date(List<Word> words) throws Refused {
+        boolean format = false;
+        for (Word w : words) {
+            String t = w.text();
+            if (Set.of("-u", "--utc", "-R", "-Is", "-Iseconds", "--iso-8601=seconds").contains(t)) {
+                continue;
+            }
+            if (!format && !w.glob() && t.startsWith("+")) {
+                format = true;
+                continue;
+            }
+            throw new Refused("'date' may only show the time");
+        }
+    }
+
+    private static final Rule GREP = rule().flags("EFGPabcHhiIlLnoqrsvwxz").value("e", TEXT).value("mABC", INT)
+            .longs("ignore-case", "count", "invert-match", "line-number", "recursive", "text", "quiet",
+                    "only-matching", "extended-regexp", "fixed-strings", "no-messages", "files-with-matches")
+            .longValue(TEXT, "regexp", "include", "exclude", "exclude-dir")
+            .longValue(INT, "max-count", "context", "after-context", "before-context").numbers();
+
+    private void grep(String verb, List<Word> words, boolean piped) throws Refused {
+        Args a = parse(verb, GREP, words, piped);
+        List<Word> files = a.operands;
+        if (!a.values.containsKey("e") && !a.values.containsKey("regexp")) {
+            if (files.isEmpty()) {
+                throw new Refused("'" + verb + "' needs a pattern");
+            }
+            noGlobs(verb, files.subList(0, 1));
+            files = files.subList(1, files.size());
+        }
+        readable(verb, files, piped, true);
+        if (a.options.contains("r") || a.options.contains("recursive")) {
+            for (Word w : files) {
+                if ("/".equals(RemotePathPolicy.resolve(paths.startDir(), w.text()))) {
+                    throw new Refused("a recursive search of / would read device files; name a folder");
+                }
+            }
+        }
+    }
+
+    private static final Set<String> FIND_FLAGS = Set.of(
+            "-print", "-print0", "-ls", "-xdev", "-mount", "-empty", "-not", "!", "-o", "-a", "-prune", "(", ")");
+    private static final Set<String> FIND_VALUES = Set.of(
+            "-name", "-iname", "-path", "-type", "-maxdepth", "-mindepth", "-mtime", "-mmin", "-size", "-user",
+            "-group", "-perm");
+
+    private void find(List<Word> words) throws Refused {
+        int i = 0;
+        while (i < words.size() && !words.get(i).text().startsWith("-")
+                && !FIND_FLAGS.contains(words.get(i).text())) {
+            i++;
+        }
+        if (i == 0) {
+            throw new Refused("'find' needs a folder first");
+        }
+        readable("find", words.subList(0, i), false, true);
+        noGlobs("find", words.subList(i, words.size()));
+        for (; i < words.size(); i++) {
+            String t = words.get(i).text();
+            if (FIND_VALUES.contains(t)) {
+                if (++i >= words.size()) {
+                    throw new Refused("'find' has a test without its value");
+                }
+            } else if (!FIND_FLAGS.contains(t)) {
+                throw new Refused("'find' has a test or action that is not allowed");
+            }
+        }
+    }
+
+    private static final Set<String> IP_FLAGS = Set.of(
+            "-4", "-6", "-s", "-d", "-o", "-j", "-h", "-br", "-brief", "-stats", "-details", "-json", "-oneline");
+    private static final Set<String> IP_OBJECTS = Set.of(
+            "addr", "address", "link", "route", "neigh", "neighbour", "rule", "maddress");
+
+    /** ip accepts any abbreviation ("s" may mean set), so only complete words in fixed positions pass. */
+    private static void ip(List<Word> words) throws Refused {
+        noGlobs("ip", words);
+        List<String> t = words.stream().map(Word::text).toList();
+        int i = 0;
+        while (i < t.size() && IP_FLAGS.contains(t.get(i))) {
+            i++;
+        }
+        List<String> form = t.subList(i, t.size());
+        boolean ok = !form.isEmpty() && IP_OBJECTS.contains(form.get(0));
+        if (ok && form.size() > 1) {
+            ok = form.get(1).equals("show") || form.get(1).equals("list");
+            if (form.size() == 3) {
+                ok &= NAME.matcher(form.get(2)).matches();
+            } else if (form.size() == 4) {
+                ok &= (form.get(2).equals("dev") || form.get(2).equals("table") && form.get(0).equals("route"))
+                        && NAME.matcher(form.get(3)).matches();
+            } else if (form.size() > 4) {
+                ok = false;
+            }
+        }
+        if (!ok) {
+            throw new Refused("'ip' allows only full read-only forms such as 'ip addr show dev NAME'");
+        }
+    }
+
+    // ---------------------------------------------------------------- paths
+
+    private void readable(String verb, List<Word> files, boolean piped, boolean needsInput) throws Refused {
+        if (files.isEmpty()) {
+            if (needsInput && !piped) {
+                throw new Refused("'" + verb + "' needs a file or piped input");
+            }
             return;
         }
-        ctx.writes.add(resolved);
-        if (paths.isOverlay(resolved)) {
-            ctx.overlay = true;
+        for (Word w : files) {
+            if (w.text().equals("-")) {
+                if (!piped) {
+                    throw new Refused("'" + verb + "' needs a file or piped input");
+                }
+                continue;
+            }
+            readablePath(w);
+        }
+    }
+
+    private void readablePath(Word w) throws Refused {
+        String t = w.text();
+        String resolved = RemotePathPolicy.resolve(paths.startDir(), t);
+        if (resolved == null) {
+            throw new Refused("a path is empty, malformed or a Windows path "
+                    + "(in Git Bash, set MSYS_NO_PATHCONV=1)");
+        }
+        if (w.glob()) {
+            // The shell expands the wildcard, so it must not be able to reach another folder.
+            int slash = t.lastIndexOf('/');
+            String folder = t.substring(0, slash + 1);
+            String last = t.substring(slash + 1);
+            if (folder.matches(".*[*?\\[].*") || last.startsWith(".") || resolved.lastIndexOf('/') == 0) {
+                throw new Refused("a wildcard is allowed only in a file name, not in or directly under /");
+            }
+        }
+        if (KERNEL_FILES.contains(resolved) || KERNEL_PATTERN.matcher(resolved).matches()) {
+            return;
+        }
+        if (!paths.checkRead(resolved).allowed()) {
+            throw new Refused("reading that path is not allowed");
         }
     }
 }

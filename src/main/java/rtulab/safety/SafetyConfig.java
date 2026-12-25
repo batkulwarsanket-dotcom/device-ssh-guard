@@ -1,10 +1,8 @@
 package rtulab.safety;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Write-safety limits. Defaults protect devices whose root or overlay filesystem sits on worn flash:
@@ -18,8 +16,6 @@ public record SafetyConfig(
         int maxCqe,
         int cooldownSec,
         List<String> extraAllow,
-        Set<String> extraVerbs,
-        boolean confirmReboot,
         String homeDir,
         String overlayMount
 ) {
@@ -36,7 +32,11 @@ public record SafetyConfig(
     public SafetyConfig {
         writeRoots = List.copyOf(writeRoots);
         extraAllow = List.copyOf(extraAllow);
-        extraVerbs = Set.copyOf(extraVerbs);
+        ceiling("RTU_HOME_MAX_BYTES", homeMaxBytes, 16L * 1024 * 1024);
+        ceiling("RTU_TMP_MAX_BYTES", tmpMaxBytes, 1024L * 1024 * 1024);
+        ceiling("RTU_MAX_IO_ERRORS", maxIoErrors, 10);
+        ceiling("RTU_MAX_CQE", maxCqe, 1000);
+        ceiling("RTU_COOLDOWN_SEC", cooldownSec, 3600);
         requirePlainPath(homeDir);
         requirePlainPath(overlayMount);
         requireSafeRoot(homeDir);
@@ -50,7 +50,7 @@ public record SafetyConfig(
 
     public static SafetyConfig defaults() {
         return new SafetyConfig(List.of(TMP, DEFAULT_HOME), 1024 * 1024L, 128L * 1024 * 1024,
-                0, 20, 5, List.of(), Set.of(), false, DEFAULT_HOME, DEFAULT_OVERLAY_MOUNT);
+                0, 20, 5, List.of(), DEFAULT_HOME, DEFAULT_OVERLAY_MOUNT);
     }
 
     public static SafetyConfig fromEnv(Map<String, String> v) {
@@ -67,22 +67,17 @@ public record SafetyConfig(
                 }
             }
         }
-        Set<String> verbs = new LinkedHashSet<>();
-        String ev = v.get("RTU_EXEC_EXTRA_VERBS");
-        if (ev != null && !ev.isBlank()) {
-            for (String p : ev.split(",")) {
-                if (!p.isBlank()) {
-                    verbs.add(p.trim());
-                }
-            }
+        String removed = v.get("RTU_EXEC_EXTRA_VERBS");
+        if (removed != null && !removed.isBlank()) {
+            throw new IllegalArgumentException("RTU_EXEC_EXTRA_VERBS is not supported: the command list is fixed");
         }
         return new SafetyConfig(roots,
                 num(v.get("RTU_HOME_MAX_BYTES"), d.homeMaxBytes),
                 num(v.get("RTU_TMP_MAX_BYTES"), d.tmpMaxBytes),
-                (int) num(v.get("RTU_MAX_IO_ERRORS"), d.maxIoErrors),
-                (int) num(v.get("RTU_MAX_CQE"), d.maxCqe),
-                (int) num(v.get("RTU_COOLDOWN_SEC"), d.cooldownSec),
-                List.of(), verbs, false, home, overlay);
+                count(v.get("RTU_MAX_IO_ERRORS"), d.maxIoErrors),
+                count(v.get("RTU_MAX_CQE"), d.maxCqe),
+                count(v.get("RTU_COOLDOWN_SEC"), d.cooldownSec),
+                List.of(), home, overlay);
     }
 
     public SafetyConfig withExtraAllow(List<String> dirs) {
@@ -91,12 +86,18 @@ public record SafetyConfig(
             all.add(RemotePathPolicy.normalizeAbsolute(d));
         }
         return new SafetyConfig(writeRoots, homeMaxBytes, tmpMaxBytes, maxIoErrors, maxCqe, cooldownSec,
-                all, extraVerbs, confirmReboot, homeDir, overlayMount);
+                all, homeDir, overlayMount);
     }
 
-    public SafetyConfig withConfirmReboot(boolean value) {
-        return new SafetyConfig(writeRoots, homeMaxBytes, tmpMaxBytes, maxIoErrors, maxCqe, cooldownSec,
-                extraAllow, extraVerbs, value, homeDir, overlayMount);
+    private static int count(String raw, int def) {
+        return (int) Math.min(Integer.MAX_VALUE, num(raw, def));
+    }
+
+    /** Settings may tune a limit but never switch it off. */
+    private static void ceiling(String name, long value, long max) {
+        if (value < 0 || value > max) {
+            throw new IllegalArgumentException(name + " must be between 0 and " + max);
+        }
     }
 
     private static String path(String raw, String def) {

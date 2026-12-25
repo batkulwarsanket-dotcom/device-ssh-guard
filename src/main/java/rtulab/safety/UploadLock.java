@@ -11,8 +11,8 @@ import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 
 /**
- * One upload at a time per device, with a cooldown between uploads, so several transfers can never
- * overlap and hammer the flash. Works across processes (file lock) and inside one JVM.
+ * One change at a time per device, with a cooldown, so several transfers can never overlap and
+ * hammer the flash. Works across processes (file lock) and inside one JVM.
  */
 public final class UploadLock implements Closeable {
 
@@ -38,7 +38,7 @@ public final class UploadLock implements Closeable {
                 // held by another thread of this JVM
             }
             if (l != null) {
-                waitCooldown(file, cooldown);
+                waitCooldown(ch, file, cooldown);
                 return new UploadLock(ch, l, file);
             }
             ch.close();
@@ -55,8 +55,8 @@ public final class UploadLock implements Closeable {
         }
     }
 
-    private static void waitCooldown(Path file, Duration cooldown) throws IOException {
-        if (cooldown.isZero() || !Files.exists(file)) {
+    private static void waitCooldown(FileChannel ch, Path file, Duration cooldown) throws IOException {
+        if (cooldown.isZero() || ch.size() == 0) {
             return;
         }
         long last = Files.getLastModifiedTime(file).toMillis();
@@ -73,6 +73,8 @@ public final class UploadLock implements Closeable {
     @Override
     public void close() throws IOException {
         try {
+            // a non-empty file means "used before"; its modification time starts the cooldown
+            channel.write(java.nio.ByteBuffer.wrap(new byte[]{'1'}), 0);
             Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis()));
         } catch (IOException ignored) {
             // cooldown marker only

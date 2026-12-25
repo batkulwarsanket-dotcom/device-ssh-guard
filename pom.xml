@@ -15,8 +15,9 @@
     <properties>
         <maven.compiler.release>21</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <sshj.version>0.39.0</sshj.version>
-        <slf4j.version>2.0.13</slf4j.version>
+        <sshj.version>0.50.0</sshj.version>
+        <bouncycastle.version>1.87</bouncycastle.version>
+        <slf4j.version>2.0.17</slf4j.version>
         <junit.version>5.11.4</junit.version>
         <main.class>rtulab.RtuLabCli</main.class>
     </properties>
@@ -26,6 +27,12 @@
             <groupId>com.hierynomus</groupId>
             <artifactId>sshj</artifactId>
             <version>${sshj.version}</version>
+        </dependency>
+        <dependency>
+            <!-- optional in sshj; needed for some key formats and algorithms -->
+            <groupId>org.bouncycastle</groupId>
+            <artifactId>bcpkix-jdk18on</artifactId>
+            <version>${bouncycastle.version}</version>
         </dependency>
         <dependency>
             <groupId>org.slf4j</groupId>

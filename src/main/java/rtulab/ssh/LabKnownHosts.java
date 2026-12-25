@@ -1,16 +1,19 @@
 package rtulab.ssh;
 
+import net.schmizz.sshj.common.Buffer;
 import net.schmizz.sshj.common.KeyType;
-import net.schmizz.sshj.common.SecurityUtils;
 import net.schmizz.sshj.transport.verification.OpenSSHKnownHosts;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.PublicKey;
+import java.util.Base64;
 
 /**
- * Lab known_hosts: accept unknown keys by default; reject changed keys unless {@code trustChanged}.
+ * Host key check: unknown keys need {@code acceptNew}, changed keys need {@code trustChanged}.
  */
 public final class LabKnownHosts extends OpenSSHKnownHosts {
 
@@ -42,7 +45,7 @@ public final class LabKnownHosts extends OpenSSHKnownHosts {
         String type = String.valueOf(KeyType.fromKey(key));
         if (!acceptNew) {
             log.println("Rejected unknown host key for " + hostname + " (" + type + " " + fingerprint
-                    + "). Pass --accept-new to store it.");
+                    + "). Compare this fingerprint with the device, then pass --accept-new to store it.");
             return false;
         }
         log.println("Accepted new host key for " + hostname + " (" + type + " " + fingerprint + ")");
@@ -55,26 +58,39 @@ public final class LabKnownHosts extends OpenSSHKnownHosts {
         String type = String.valueOf(KeyType.fromKey(key));
         if (!trustChanged) {
             log.println("Host key CHANGED for " + hostname + " (" + type + " " + fingerprint
-                    + "). Refusing. Pass --trust-changed if this RTU was rebuilt.");
+                    + "). Refused. Pass --trust-changed only if you know why it changed.");
             return false;
         }
+        entries.removeIf(e -> {
+            try {
+                return e.appliesTo(hostname);
+            } catch (IOException ex) {
+                return false;
+            }
+        });
         log.println("Accepted changed host key for " + hostname + " (" + type + " " + fingerprint + ")");
         return remember(hostname, key);
     }
 
     private boolean remember(String hostname, PublicKey key) {
         try {
-            HostEntry entry = new HostEntry(null, hostname, KeyType.fromKey(key), key);
-            entries.add(entry);
-            write(entry);
+            entries.add(new HostEntry(null, hostname, KeyType.fromKey(key), key));
+            write();
             return true;
         } catch (IOException e) {
-            log.println("Could not persist host key (" + e.getMessage() + "); accepting for this session only.");
-            return true;
+            log.println("Refused: the host key could not be saved (" + e.getMessage() + ")");
+            return false;
         }
     }
 
-    private static String fingerprint(PublicKey key) {
-        return SecurityUtils.getFingerprint(key);
+    /** Same SHA256 form as {@code ssh-keygen -lf}. */
+    static String fingerprint(PublicKey key) {
+        try {
+            byte[] blob = new Buffer.PlainBuffer().putPublicKey(key).getCompactData();
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(blob);
+            return "SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

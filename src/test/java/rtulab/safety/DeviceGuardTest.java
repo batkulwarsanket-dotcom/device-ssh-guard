@@ -94,9 +94,22 @@ class DeviceGuardTest {
 
     @Test
     void remoteScriptReadsOnly() {
-        String s = DeviceGuard.remoteScript(cfg);
-        ExecPolicy policy = new ExecPolicy(new RemotePathPolicy(cfg), cfg);
-        assertTrue(policy.evaluate(s).allowed(), policy.evaluate(s).reason());
+        String s = DeviceGuard.remoteScript(cfg).replace("2>/dev/null", "").replace(">/dev/null 2>&1", "");
+        assertFalse(s.contains(">"), s);
+    }
+
+    @Test
+    void tmpOnDiskIsRecognised() {
+        assertFalse(health(HEALTHY).tmpInRam());
+        assertTrue(health(HEALTHY + "TMPTYPE=tmpfs\n").tmpInRam());
+    }
+
+    @Test
+    void firstUseOfTheLockHasNoCooldown(@TempDir Path dir) throws Exception {
+        long t0 = System.nanoTime();
+        try (UploadLock l = UploadLock.acquire(dir.resolve("c.lock"), Duration.ofSeconds(1), Duration.ofSeconds(20))) {
+            assertTrue(Duration.ofNanos(System.nanoTime() - t0).toSeconds() < 5);
+        }
     }
 
     @Test

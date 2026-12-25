@@ -73,7 +73,11 @@ public final class RtuEnv {
                 ? envFileOverride.toAbsolutePath().normalize()
                 : root.resolve(".rtu-lab/secrets/rtu-" + hostHint + ".local.env");
 
+        if (!hostHint.isBlank()) {
+            requireHost(hostHint);
+        }
         if (Files.isRegularFile(envFile)) {
+            warnIfReadableByOthers(envFile);
             values.putAll(parseEnvFile(envFile));
         } else if (envFileOverride != null) {
             throw new IOException("Env file not found: " + envFile);
@@ -88,6 +92,7 @@ public final class RtuEnv {
         if (host.isBlank()) {
             throw new IOException("RTU_HOST is missing in " + envFile);
         }
+        requireHost(host);
         String user = firstNonBlank(values.get("RTU_USER"), "");
         if (user.isBlank()) {
             Path example = root.resolve(".rtu-lab/secrets/rtu-" + host + ".local.env.example");
@@ -132,6 +137,23 @@ public final class RtuEnv {
             throw new IOException("Invalid safety setting in " + envFile + ": " + e.getMessage());
         }
         return new RtuEnv(root, envFile, target, password, knownHosts, safety);
+    }
+
+    private static void requireHost(String host) throws IOException {
+        if (!host.matches("[A-Za-z0-9][A-Za-z0-9.:_-]*")) {
+            throw new IOException("RTU_HOST must be a host name or IP address");
+        }
+    }
+
+    private static void warnIfReadableByOthers(Path file) throws IOException {
+        try {
+            var perms = Files.getPosixFilePermissions(file);
+            if (perms.stream().anyMatch(x -> !x.name().startsWith("OWNER_"))) {
+                System.err.println("warning: " + file + " can be opened by other users; run chmod 600 on it");
+            }
+        } catch (UnsupportedOperationException e) {
+            // Windows: no POSIX permissions
+        }
     }
 
     public static Map<String, String> parseEnvFile(Path file) throws IOException {

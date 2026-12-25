@@ -124,4 +124,21 @@ class RemotePathPolicyTest {
                     () -> SafetyConfig.fromEnv(java.util.Map.of("RTU_HOME_DIR", bad)));
         }
     }
+
+    @Test
+    void settingsCannotSwitchProtectionOff() {
+        for (var e : java.util.Map.of("RTU_MAX_IO_ERRORS", "999999", "RTU_MAX_CQE", "99999999999",
+                "RTU_HOME_MAX_BYTES", "99999999999", "RTU_TMP_MAX_BYTES", "99999999999",
+                "RTU_EXEC_EXTRA_VERBS", "reboot").entrySet()) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> SafetyConfig.fromEnv(java.util.Map.of(e.getKey(), e.getValue())), e.getKey());
+        }
+    }
+
+    @Test
+    void foldersOnFlashUseTheSmallLimit() {
+        RemotePathPolicy q = new RemotePathPolicy(SafetyConfig.fromEnv(
+                java.util.Map.of("RTU_WRITE_ROOTS", "/tmp,/home/operator/work")));
+        assertFalse(q.checkWrite("/home/operator/work/a", 1024 * 1024 + 1).allowed());
+    }
 }

@@ -1,31 +1,29 @@
 package rtulab.ssh;
 
-import rtulab.safety.ExecPolicy;
 import rtulab.safety.PolicyViolation;
 import rtulab.safety.SafetyGate;
 import rtulab.safety.UploadLock;
 import net.schmizz.keepalive.KeepAliveProvider;
 import net.schmizz.sshj.DefaultConfig;
 import net.schmizz.sshj.SSHClient;
-import net.schmizz.sshj.common.StreamCopier;
 import net.schmizz.sshj.connection.channel.direct.Session;
-import net.schmizz.sshj.sftp.SFTPClient;
+import net.schmizz.sshj.userauth.UserAuthException;
 import net.schmizz.sshj.userauth.keyprovider.KeyProvider;
-import net.schmizz.sshj.xfer.TransferListener;
 
-import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.util.HexFormat;
 import java.util.concurrent.TimeUnit;
 
@@ -34,7 +32,9 @@ import java.util.concurrent.TimeUnit;
  */
 public final class SshSession implements Closeable {
 
+    public static final int MAX_TIMEOUT_SEC = 3600;
     private static final int MAX_CAPTURE = 2 * 1024 * 1024;
+    private static final String DONE = "RTULAB_DONE";
 
     private final SSHClient ssh;
     private final DeviceTarget device;
@@ -107,7 +107,7 @@ public final class SshSession implements Closeable {
                 return keyClient;
             } catch (IOException e) {
                 closeQuietly(keyClient);
-                if (password == null || password.length == 0) {
+                if (!(e instanceof UserAuthException) || password == null || password.length == 0) {
                     throw e;
                 }
                 err.println("Key auth failed; falling back to password.");
@@ -173,7 +173,7 @@ public final class SshSession implements Closeable {
                 "echo SUM=$(command -v sha256sum 2>/dev/null || command -v md5sum 2>/dev/null)",
                 "echo SUDO=$(command -v sudo 2>/dev/null)");
         try {
-            ExecResult r = execRaw(script, 30, false);
+            ExecResult r = run(script, 30, false, null, null);
             for (String line : r.stdout().split("\\r?\\n")) {
                 int eq = line.indexOf('=');
                 if (eq < 0) {
@@ -210,146 +210,251 @@ public final class SshSession implements Closeable {
         try {
             String cmd = "d=" + sq(dir) + "; while [ ! -d \"$d\" ] && [ \"$d\" != \"/\" ]; do d=$(dirname \"$d\"); done; "
                     + "df -h \"$d\" 2>/dev/null | awk 'NR==2 {print $4\" free of \"$2\" on \"$6}'";
-            return blankToDash(execRaw(cmd, 20, false).firstLine());
+            return blankToDash(run(cmd, 20, false, null, null).firstLine());
         } catch (IOException e) {
             return "-";
         }
     }
 
-    /**
-     * Runs a user-supplied command. It is checked first: commands that write outside /tmp and the home folder,
-     * or that can damage the filesystem, are refused; commands that write to flash-backed storage also need
-     * a healthy device.
-     */
+    // ------------------------------------------------------------ operations
+
+    /** Runs a user-supplied command after the read-only command check. */
     public ExecResult exec(String command, boolean sudo, int timeoutSec) throws IOException {
-        ExecPolicy.Verdict verdict = gate.precheckExec(command);
-        if (verdict.touchesOverlay()) {
-            gate.requireEmmcHealthy(this::execTrusted, command, verdict);
-        } else {
-            gate.auditExecReadOnly(command);
-        }
+        gate.precheckExec(command);
+        gate.auditRead("exec", "(command hidden)");
         return execTrusted(command, sudo, timeoutSec);
     }
 
     /** Runs a command written by this program itself (health check, presets). Never pass user input here. */
     public ExecResult execTrusted(String command, boolean sudo, int timeoutSec) throws IOException {
-        boolean needSudo = sudo && device.useSudo() && !info.root;
-        return execRaw(needSudo ? wrapSudo(command) : command, timeoutSec, needSudo);
-    }
-
-    private ExecResult execRaw(String command, int timeoutSec, boolean feedSudoPassword) throws IOException {
-        Session session = ssh.startSession();
-        try {
-            Session.Command cmd = session.exec(command);
-            if (feedSudoPassword && password != null && password.length > 0) {
-                OutputStream in = cmd.getOutputStream();
-                try {
-                    in.write((new String(password) + "\n").getBytes(StandardCharsets.UTF_8));
-                    in.flush();
-                } catch (IOException ignored) {
-                    // NOPASSWD sudo
-                }
-            }
-            StringBuilder out = new StringBuilder();
-            StringBuilder err = new StringBuilder();
-            Thread tOut = pump(cmd.getInputStream(), out);
-            Thread tErr = pump(cmd.getErrorStream(), err);
-            try {
-                if (timeoutSec > 0) {
-                    cmd.join(timeoutSec, TimeUnit.SECONDS);
-                } else {
-                    cmd.join();
-                }
-            } catch (IOException e) {
-                throw new IOException("Command did not finish (timeout " + timeoutSec + "s): " + e.getMessage(), e);
-            } finally {
-                joinQuietly(tOut);
-                joinQuietly(tErr);
-            }
-            Integer status = cmd.getExitStatus();
-            return new ExecResult(status == null ? -1 : status, out.toString(), err.toString());
-        } finally {
-            try {
-                session.close();
-            } catch (IOException ignored) {
-                // channel already gone
-            }
-        }
+        return run(command, timeoutSec, sudo && device.useSudo() && !info.root, null, null);
     }
 
     /**
-     * Guarded upload. The final location is resolved on the device (symlinks and "../" included) and must be
-     * in an allowed folder; size and device health are checked; one upload runs at a time. The file is sent to
-     * {@code <name>.part}, its size and SHA-256 are verified on the device, and only then renamed into place.
-     * A failed transfer leaves no partial file behind.
+     * Guarded upload. The real folder is resolved on the device and checked; health is read after the lock is
+     * held. One remote script receives the data in a new, randomly named file, verifies size and SHA-256 and
+     * renames it. If the connection drops, that script sees a short file and removes it.
      */
     public void upload(Path local, String remotePath) throws IOException {
         gate.precheckUpload(local, remotePath);
         long size = Files.size(local);
         String sha = sha256(local);
-
-        String resolved = resolveRemoteFile(remotePath);
-        gate.requireUploadAllowed(resolved, size, this::execTrusted);
-
-        String part = resolved + ".part";
-        String remotePart = remotePath + ".part";
         try (UploadLock ignored = gate.lock()) {
-            boolean done = false;
-            try {
-                try (SFTPClient sftp = ssh.newSFTPClient()) {
-                    sftp.getFileTransfer().setTransferListener(listener(local.getFileName().toString(), size));
-                    sftp.put(local.toAbsolutePath().toString(), remotePart);
+            Target t = locate("upload", remotePath);
+            gate.requireWriteAllowed("upload", t.path(), size, this::execTrusted);
+            String result = "UNKNOWN";
+            try (InputStream in = Files.newInputStream(local)) {
+                ExecResult r = run(uploadScript(t, size, sha), transferTimeout(size), false, in, null);
+                if (!r.ok() || !DONE.equals(r.firstLine())) {
+                    result = "FAILED";
+                    throw new IOException("upload failed: " + uploadError(r.exitCode())
+                            + "; the destination was not changed");
                 }
-                ExecResult check = execRaw("stat -c %s -- " + sq(part) + " && sha256sum -- " + sq(part), 120, false);
-                String[] lines = check.stdout().split("\\r?\\n");
-                String gotSize = lines.length > 0 ? lines[0].trim() : "";
-                String gotSha = lines.length > 1 ? lines[1].trim().split("\\s+")[0] : "";
-                if (!check.ok() || !String.valueOf(size).equals(gotSize) || !sha.equalsIgnoreCase(gotSha)) {
-                    throw new IOException("upload verification failed (size " + gotSize + " vs " + size
-                            + ", sha256 " + gotSha + " vs " + sha + "); partial file removed");
-                }
-                ExecResult mv = execRaw("mv -f -- " + sq(part) + " " + sq(resolved), 30, false);
-                if (!mv.ok()) {
-                    throw new IOException("could not move the verified file into place: " + mv.combined().trim());
-                }
-                done = true;
+                result = "DONE";
+            } catch (StateUnknownException e) {
+                throw new IOException("the connection ended before the result was known (" + e.getMessage()
+                        + "). Either the complete, verified file is in place or the destination is unchanged", e);
             } finally {
-                if (!done) {
-                    try {
-                        execRaw("rm -f -- " + sq(part), 30, false);
-                    } catch (IOException ignoredToo) {
-                        // the original failure is the one to report
-                    }
-                }
-                gate.auditResult("upload", resolved, size, done ? "DONE" : "FAILED");
+                gate.auditResult("upload", t.path(), size, result);
             }
         }
     }
 
-    /** Absolute location of a remote file as the device itself resolves it; its folder must exist. */
-    private String resolveRemoteFile(String remotePath) throws IOException {
-        ExecResult r = execRaw("r=$(readlink -f -- " + sq(remotePath) + " 2>/dev/null); echo \"$r\"; "
-                + "if [ -d \"$r\" ]; then echo ISDIR; fi", 20, false);
-        String[] lines = r.stdout().split("\\r?\\n");
-        String resolved = lines.length > 0 ? lines[0].trim() : "";
-        if (resolved.isEmpty()) {
-            throw new PolicyViolation("the remote folder of '" + remotePath + "' does not exist on the device");
+    /** Deletes one regular file in an allowed folder. */
+    public void remove(String remotePath) throws IOException {
+        gate.precheckRemove(remotePath);
+        try (UploadLock ignored = gate.lock()) {
+            Target t = locate("remove", remotePath);
+            if (!"FILE".equals(t.kind())) {
+                throw gate.refuse("remove", t.path(), -1, "the file does not exist");
+            }
+            gate.requireWriteAllowed("remove", t.path(), -1, this::execTrusted);
+            String result = "UNKNOWN";
+            try {
+                ExecResult r = run(enter(t) + "if [ -L " + t.file() + " ] || [ ! -f " + t.file() + " ]; then exit 25; fi\n"
+                        + "rm -f " + t.file() + " && [ ! -e " + t.file() + " ]", 30, false, null, null);
+                result = r.ok() ? "DONE" : "FAILED";
+                if (!r.ok()) {
+                    throw new IOException("the file could not be removed");
+                }
+            } finally {
+                gate.auditResult("remove", t.path(), -1, result);
+            }
         }
-        if (lines.length > 1 && "ISDIR".equals(lines[1].trim())) {
-            throw new PolicyViolation("'" + remotePath + "' is a folder; give a file name");
+    }
+
+    /** Downloads one regular file. The local file appears only when the transfer is complete. */
+    public void download(String remotePath, Path local, boolean overwrite) throws IOException {
+        gate.precheckDownload(remotePath);
+        Path target = local.toAbsolutePath().normalize();
+        if (Files.isDirectory(target) || (Files.exists(target) && !overwrite)) {
+            throw new IOException(target + " already exists; choose another name or pass --overwrite");
         }
-        return resolved;
+        ExecResult r = run("r=$(readlink -f " + sq(gate.absolute(remotePath)) + ") || exit 20\n"
+                + "[ -f \"$r\" ] || exit 20\nprintf '%s\\n' \"$r\"", 20, false, null, null);
+        String[] lines = r.stdout().split("\\n");
+        if (!r.ok() || lines.length != 1 || lines[0].isEmpty()) {
+            throw gate.refuse("download", remotePath, -1, "it is not a readable regular file");
+        }
+        String resolved = lines[0];
+        gate.requireReadable(resolved);
+        gate.auditRead("download", resolved);
+        Files.createDirectories(target.getParent());
+        Path part = Files.createTempFile(target.getParent(), ".rtulab-", ".part");
+        try {
+            ExecResult got;
+            try (OutputStream out = Files.newOutputStream(part)) {
+                got = run("[ ! -L " + sq(resolved) + " ] && [ -f " + sq(resolved) + " ] && exec cat " + sq(resolved),
+                        MAX_TIMEOUT_SEC, false, null, out);
+            }
+            if (!got.ok()) {
+                throw new IOException("download failed: " + got.stderr().trim());
+            }
+            if (overwrite) {
+                Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
+            } else {
+                Files.move(part, target);
+            }
+            gate.auditResult("download", resolved, Files.size(target), "DONE");
+        } finally {
+            Files.deleteIfExists(part);
+        }
+    }
+
+    /** Restarts one service and returns its state afterwards. */
+    public String restartService(String name) throws IOException {
+        gate.precheckService(name, true);
+        try (UploadLock ignored = gate.lock()) {
+            ExecResult id = execTrusted("systemctl show -p Id " + sq(name) + " && systemctl show -p LoadState " + sq(name),
+                    false, 20);
+            String real = "";
+            boolean loaded = false;
+            for (String line : id.stdout().split("\\n")) {
+                if (line.startsWith("Id=")) {
+                    real = line.substring(3).trim();
+                }
+                loaded |= line.trim().equals("LoadState=loaded");
+            }
+            if (!id.ok() || !loaded) {
+                throw gate.refuse("service", name, -1, "the service was not found on the device");
+            }
+            gate.requireServiceName(real);
+            gate.auditChange("service", real, -1, "restart");
+            String result = "UNKNOWN";
+            try {
+                ExecResult r = execTrusted("systemctl restart " + sq(real), true, 90);
+                result = r.ok() ? "DONE" : "FAILED";
+                if (!r.ok()) {
+                    throw new IOException("the service did not restart: " + r.stderr().trim());
+                }
+            } finally {
+                gate.auditResult("service", real, -1, result);
+            }
+            return execTrusted("systemctl is-active " + sq(real), false, 20).firstLine();
+        }
+    }
+
+    /** Asks the device to reboot. Losing the connection here is the expected outcome. */
+    public void reboot() throws IOException {
+        try (UploadLock ignored = gate.lock()) {
+            gate.auditChange("reboot", "-", -1, "confirmed");
+            try {
+                ExecResult r = execTrusted("reboot", true, 30);
+                if (!r.ok()) {
+                    gate.auditResult("reboot", "-", -1, "FAILED");
+                    throw new IOException("the device refused to reboot: " + r.stderr().trim());
+                }
+                gate.auditResult("reboot", "-", -1, "SENT");
+            } catch (StateUnknownException e) {
+                gate.auditResult("reboot", "-", -1, "SENT");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ remote file scripts
+
+    /** A file as the device sees it: its real folder, its name, and what is there now. */
+    private record Target(String dir, String name, String kind) {
+        String path() {
+            return dir.equals("/") ? "/" + name : dir + "/" + name;
+        }
+
+        /** Quoted and relative, so it is used from inside the checked folder. */
+        String file() {
+            return sq("./" + name);
+        }
+    }
+
+    private Target locate(String op, String remotePath) throws IOException {
+        String abs = gate.absolute(remotePath);
+        int slash = abs.lastIndexOf('/');
+        String dir = slash == 0 ? "/" : abs.substring(0, slash);
+        String name = abs.substring(slash + 1);
+        String f = sq("./" + name);
+        ExecResult r = run("cd -P " + sq(dir) + " || exit 20\npwd -P\n"
+                + "if [ -L " + f + " ]; then echo LINK; elif [ -f " + f + " ]; then echo FILE; "
+                + "elif [ -e " + f + " ]; then echo OTHER; else echo NONE; fi", 20, false, null, null);
+        String[] lines = r.stdout().split("\\n");
+        if (!r.ok() || lines.length != 2) {
+            throw gate.refuse(op, abs, -1, "the remote folder does not exist or cannot be opened");
+        }
+        Target t = new Target(lines[0], name, lines[1].trim());
+        if (t.kind().equals("LINK")) {
+            throw gate.refuse(op, abs, -1, "the remote path is a link; give the real file");
+        }
+        if (t.kind().equals("OTHER")) {
+            throw gate.refuse(op, abs, -1, "the remote path is not a regular file");
+        }
+        return t;
+    }
+
+    /** Enters the folder that was checked, and stops if it is no longer the same one. */
+    private static String enter(Target t) {
+        return "cd -P " + sq(t.dir()) + " || exit 20\n[ \"$(pwd -P)\" = " + sq(t.dir()) + " ] || exit 20\n";
+    }
+
+    private static String uploadScript(Target t, long size, String sha) {
+        byte[] rnd = new byte[12];
+        new SecureRandom().nextBytes(rnd);
+        String part = "./.rtulab-" + HexFormat.of().formatHex(rnd) + ".part"; // plain characters only
+        return enter(t)
+                + "umask 077\nset -C\n"                       // noclobber: never follow or reuse an existing name
+                + ": > " + part + " || exit 21\n"
+                + "trap 'rm -f " + part + "' EXIT\ntrap 'exit 29' HUP INT TERM\n"
+                + "cat >> " + part + " || exit 22\n"
+                + "[ \"$(wc -c < " + part + " | tr -d ' ')\" = " + size + " ] || exit 23\n"
+                + "s=$(sha256sum " + part + ") || exit 24\n[ \"${s%% *}\" = " + sha + " ] || exit 24\n"
+                + "if [ -L " + t.file() + " ]; then exit 25; fi\n"
+                + "if [ -e " + t.file() + " ] && [ ! -f " + t.file() + " ]; then exit 25; fi\n"
+                + "mv -f " + part + " " + t.file() + " || exit 26\n"
+                + "trap - EXIT\necho " + DONE;
+    }
+
+    private static String uploadError(int code) {
+        return switch (code) {
+            case 20 -> "the remote folder changed during the upload";
+            case 21 -> "a temporary file could not be created";
+            case 22 -> "the device could not store the data (is the disk full?)";
+            case 23 -> "the size on the device is wrong";
+            case 24 -> "the SHA-256 check on the device failed";
+            case 25 -> "the destination became a link or is not a regular file";
+            case 26 -> "the verified file could not be moved into place";
+            default -> "the device returned code " + code;
+        };
+    }
+
+    /** Allows for a slow link of about 20 KB/s, within the overall limit. */
+    private static int transferTimeout(long size) {
+        return (int) Math.min(MAX_TIMEOUT_SEC, 120 + size / (20 * 1024));
     }
 
     private static String sha256(Path file) throws IOException {
-        try {
+        try (InputStream in = Files.newInputStream(file)) {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-            try (InputStream in = Files.newInputStream(file)) {
-                byte[] buf = new byte[64 * 1024];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    md.update(buf, 0, n);
-                }
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                md.update(buf, 0, n);
             }
             return HexFormat.of().formatHex(md.digest());
         } catch (NoSuchAlgorithmException e) {
@@ -357,34 +462,162 @@ public final class SshSession implements Closeable {
         }
     }
 
-    public void download(String remotePath, Path local) throws IOException {
-        gate.precheckDownload(remotePath);
-        if (local.getParent() != null) {
-            Files.createDirectories(local.getParent());
-        }
-        try (SFTPClient sftp = ssh.newSFTPClient()) {
-            sftp.get(remotePath, local.toAbsolutePath().toString());
+    // ------------------------------------------------------------ running commands
+
+    /** The command was sent, but the connection ended or timed out before its result arrived. */
+    static final class StateUnknownException extends IOException {
+        StateUnknownException(String message, Throwable cause) {
+            super(message, cause);
         }
     }
 
-    private TransferListener listener(String name, long fallbackSize) {
-        return new TransferListener() {
-            @Override
-            public TransferListener directory(String dirName) {
-                return this;
-            }
-
-            @Override
-            public StreamCopier.Listener file(String fileName, long size) {
-                long total = size > 0 ? size : fallbackSize;
-                String shown = (fileName == null || fileName.isBlank()) ? name : fileName;
-                return transferred -> {
-                    if (total > 0 && transferred == total) {
-                        log.println("Transferred " + shown + " (" + total + " bytes)");
+    /**
+     * Runs a script with a time limit that the device itself enforces when it has a usable {@code timeout}.
+     *
+     * @param stdin data for the script, or null for none; not possible together with sudo
+     * @param sink  receives raw stdout, or null to capture it
+     */
+    private ExecResult run(String script, int timeoutSec, boolean sudo, InputStream stdin, OutputStream sink)
+            throws IOException {
+        if (sudo && stdin != null) {
+            throw new IllegalArgumentException("sudo with input data is not supported");
+        }
+        String limited = "if timeout -k 1 1 true 2>/dev/null; then exec timeout -k 5 " + timeoutSec + " sh -c "
+                + sq(script) + "; fi\nexec sh -c " + sq(script);
+        byte[] rnd = new byte[12];
+        new SecureRandom().nextBytes(rnd);
+        String prompt = "[rtulab-" + HexFormat.of().formatHex(rnd) + "]";
+        String command = sudo
+                // the command's own input is /dev/null, so it can never read the sudo password
+                ? "sudo -S -p " + sq(prompt) + " -- sh -c " + sq("exec </dev/null\n" + limited)
+                : "sh -c " + sq(limited);
+        try (Session session = ssh.startSession()) {
+            Session.Command cmd = session.exec(command);
+            OutputStream in = cmd.getOutputStream();
+            Capture out = new Capture(cmd.getInputStream(), sink, null, null, null);
+            Capture err = new Capture(cmd.getErrorStream(), null, sudo ? prompt : null, in, password);
+            out.start();
+            err.start();
+            if (!sudo) {
+                try (in) {
+                    if (stdin != null) {
+                        stdin.transferTo(in);
                     }
-                };
+                } catch (IOException e) {
+                    // the script may have stopped early; its exit code says why
+                }
             }
-        };
+            try {
+                cmd.join(timeoutSec + 15L, TimeUnit.SECONDS);
+            } catch (IOException e) {
+                throw new StateUnknownException("no result after " + (timeoutSec + 15)
+                        + " s or connection lost; the command may still be running", e);
+            }
+            out.finish();
+            err.finish();
+            Integer status = cmd.getExitStatus();
+            if (status == null) {
+                throw new StateUnknownException("the connection closed without a result", null);
+            }
+            if (status == 124 || status == 137) {
+                throw new IOException("the command was stopped on the device (time limit " + timeoutSec + " s)");
+            }
+            if (out.failure != null) {
+                throw new IOException("output could not be saved: " + out.failure.getMessage(), out.failure);
+            }
+            return new ExecResult(status, out.text(), err.text(), out.truncated || err.truncated);
+        }
+    }
+
+    /** Reads one output stream. For stderr under sudo it also answers sudo's prompt, once. */
+    private static final class Capture extends Thread {
+        private final InputStream in;
+        private final OutputStream sink;
+        private final byte[] prompt;
+        private final OutputStream answer;
+        private final char[] password;
+        private final ByteArrayOutputStream kept = new ByteArrayOutputStream();
+        private boolean answered;
+        volatile boolean truncated;
+        volatile IOException failure;
+
+        Capture(InputStream in, OutputStream sink, String prompt, OutputStream answer, char[] password) {
+            super("rtu-lab-output");
+            setDaemon(true);
+            this.in = in;
+            this.sink = sink;
+            this.prompt = prompt == null ? null : prompt.getBytes(StandardCharsets.UTF_8);
+            this.answer = answer;
+            this.password = password;
+        }
+
+        @Override
+        public void run() {
+            byte[] buf = new byte[32 * 1024];
+            try {
+                int n;
+                while ((n = in.read(buf)) >= 0) {
+                    if (sink != null) {
+                        if (failure == null) {
+                            try {
+                                sink.write(buf, 0, n);
+                            } catch (IOException e) {
+                                failure = e; // keep draining so the command can end
+                            }
+                        }
+                        continue;
+                    }
+                    synchronized (kept) {
+                        int room = Math.min(n, MAX_CAPTURE - kept.size());
+                        kept.write(buf, 0, room);
+                        truncated |= room < n;
+                    }
+                    if (prompt != null) {
+                        answerPrompt();
+                    }
+                }
+            } catch (IOException e) {
+                // the channel ended; the exit status tells whether that was expected
+            }
+        }
+
+        private void answerPrompt() throws IOException {
+            synchronized (kept) {
+                String text = kept.toString(StandardCharsets.UTF_8);
+                String p = new String(prompt, StandardCharsets.UTF_8);
+                int at = text.indexOf(p);
+                if (at < 0) {
+                    return;
+                }
+                kept.reset();
+                kept.writeBytes((text.substring(0, at) + text.substring(at + p.length()))
+                        .getBytes(StandardCharsets.UTF_8));
+            }
+            if (!answered && password != null && password.length > 0) {
+                answered = true;
+                answer.write((new String(password) + "\n").getBytes(StandardCharsets.UTF_8));
+                answer.flush();
+            } else {
+                answer.close(); // wrong or missing password: let sudo give up
+            }
+        }
+
+        void finish() throws IOException {
+            try {
+                join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (isAlive()) {
+                throw new StateUnknownException("the command ended but its output did not", null);
+            }
+        }
+
+        String text() {
+            synchronized (kept) {
+                return kept.toString(StandardCharsets.UTF_8);
+            }
+        }
     }
 
     @Override
@@ -396,10 +629,6 @@ public final class SshSession implements Closeable {
         }
     }
 
-    private static String wrapSudo(String command) {
-        return "sudo -S -p '' -- sh -c " + sq(command);
-    }
-
     public static String sq(String s) {
         if (s == null) {
             return "''";
@@ -409,31 +638,5 @@ public final class SshSession implements Closeable {
 
     private static String blankToDash(String s) {
         return (s == null || s.isBlank()) ? "-" : s.trim();
-    }
-
-    private static Thread pump(InputStream in, StringBuilder capture) {
-        Thread t = new Thread(() -> {
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = r.readLine()) != null) {
-                    if (capture.length() < MAX_CAPTURE) {
-                        capture.append(line).append('\n');
-                    }
-                }
-            } catch (IOException ignored) {
-                // stream closed when the channel ended
-            }
-        }, "rtu-lab-pump");
-        t.setDaemon(true);
-        t.start();
-        return t;
-    }
-
-    private static void joinQuietly(Thread t) {
-        try {
-            t.join(3000);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 }

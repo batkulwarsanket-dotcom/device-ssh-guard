@@ -20,12 +20,13 @@ public final class DeviceGuard {
             Integer readOnlyRemounts,
             Long tmpFreeKb,
             Long memAvailKb,
-            Long uptimeSec
+            Long uptimeSec,
+            boolean tmpInRam
     ) {
         public String summary() {
             return "overlay=" + overlayMode + " data=" + dataMode + " ioErrors=" + ioErrors
                     + " cqe=" + cqeRecoveries + " roRemounts=" + readOnlyRemounts
-                    + " tmpFreeKB=" + tmpFreeKb + " memAvailKB=" + memAvailKb + " uptimeS=" + uptimeSec;
+                    + " tmpFreeKB=" + tmpFreeKb + " memAvailKB=" + memAvailKb + " uptimeS=" + uptimeSec + " tmpInRam=" + tmpInRam;
         }
     }
 
@@ -43,6 +44,7 @@ public final class DeviceGuard {
                 "echo RO=$(dmesg 2>/dev/null | grep -c 'Remounting filesystem read-only')",
                 "echo TMPFREE=$(df -k /tmp 2>/dev/null | awk 'NR==2 {print $4}')",
                 "echo MEMAVAIL=$(awk '/MemAvailable/ {print $2}' /proc/meminfo 2>/dev/null)",
+                "echo TMPTYPE=$(grep -F ' /tmp ' /proc/mounts | tail -n 1 | awk '{print $3}')",
                 "echo UPTIME=$(cut -d. -f1 /proc/uptime 2>/dev/null)");
     }
 
@@ -63,7 +65,8 @@ public final class DeviceGuard {
                 dmesgOk ? toInt(kv.get("RO")) : null,
                 toLong(kv.get("TMPFREE")),
                 toLong(kv.get("MEMAVAIL")),
-                toLong(kv.get("UPTIME")));
+                toLong(kv.get("UPTIME")),
+                "tmpfs".equals(kv.get("TMPTYPE")) || "ramfs".equals(kv.get("TMPTYPE")));
     }
 
     /** Can the overlay (home folder, /etc, /usr/bin, /var/log) be written right now? */
@@ -91,7 +94,7 @@ public final class DeviceGuard {
         return RemotePathPolicy.Decision.ok();
     }
 
-    /** Is there room in RAM (/tmp is tmpfs) for a file of {@code size} bytes? */
+    /** Is there room in /tmp (normally RAM) for a file of {@code size} bytes? */
     public static RemotePathPolicy.Decision tmpWriteAllowed(Health h, long size) {
         if (h.tmpFreeKb() == null || h.memAvailKb() == null) {
             return RemotePathPolicy.Decision.deny("free space of /tmp or free memory could not be read");
