@@ -233,6 +233,14 @@ public final class SshSession implements Closeable {
     }
 
     /**
+     * The health check only reads. Small devices often have no sudo, so it then runs as the login user; a kernel log
+     * that user may not read still counts as unknown, which refuses flash writes.
+     */
+    private ExecResult readHealth(String script, boolean sudo, int timeoutSec) throws IOException {
+        return execTrusted(script, sudo && info.sudoAvailable, timeoutSec);
+    }
+
+    /**
      * Guarded upload. The real folder is resolved on the device and checked; health is read after the lock is
      * held. One remote script receives the data in a new, randomly named file, verifies size and SHA-256 and
      * renames it. If the connection drops, that script sees a short file and removes it.
@@ -243,7 +251,7 @@ public final class SshSession implements Closeable {
         String sha = sha256(local);
         try (UploadLock ignored = gate.lock()) {
             Target t = locate("upload", remotePath);
-            gate.requireWriteAllowed("upload", t.path(), size, this::execTrusted);
+            gate.requireWriteAllowed("upload", t.path(), size, this::readHealth);
             String result = "UNKNOWN";
             try (InputStream in = Files.newInputStream(local)) {
                 ExecResult r = run(uploadScript(t, size, sha), transferTimeout(size), false, in, null);
@@ -270,7 +278,7 @@ public final class SshSession implements Closeable {
             if (!"FILE".equals(t.kind())) {
                 throw gate.refuse("remove", t.path(), -1, "the file does not exist");
             }
-            gate.requireWriteAllowed("remove", t.path(), -1, this::execTrusted);
+            gate.requireWriteAllowed("remove", t.path(), -1, this::readHealth);
             String result = "UNKNOWN";
             try {
                 ExecResult r = run(enter(t) + "if [ -L " + t.file() + " ] || [ ! -f " + t.file() + " ]; then exit 25; fi\n"

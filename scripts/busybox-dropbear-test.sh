@@ -74,6 +74,11 @@ expect 0 "removed" remove --remote /tmp/data.bin
 check test "$(docker exec "$CID" ls /tmp)" = etc-link
 pass "upload, download and remove"
 
+docker exec "$CID" sh -c 'printf "#!/bin/sh\nexit 1\n" > /bin/dmesg'
+expect 3 "kernel log cannot be read" upload --local "$WORK/small.bin" --remote small.bin
+docker exec "$CID" sh -c 'printf "#!/bin/sh\necho \"[    0.000000] Booting Linux\"\n" > /bin/dmesg'
+pass "without sudo, an unreadable kernel log still blocks flash writes"
+
 expect 2 "stopped on the device" exec --timeout 2 -- "sleep 30"
 pass "a BusyBox time limit is recognised"
 
