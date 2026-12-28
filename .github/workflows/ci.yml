@@ -19,7 +19,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        java: ["17", "21"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -29,10 +30,10 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: ${{ matrix.java }}
           cache: maven
-      - name: Unit tests (Linux)
-        if: runner.os == 'Linux'
+      - name: Unit tests (Linux and macOS)
+        if: runner.os != 'Windows'
         run: ./mvnw -B verify
       - name: Unit tests (Windows)
         if: runner.os == 'Windows'
@@ -41,6 +42,9 @@ jobs:
       - name: SSH integration tests
         if: runner.os == 'Linux'
         run: bash scripts/integration-test.sh
+      - name: BusyBox and Dropbear tests
+        if: runner.os == 'Linux'
+        run: bash scripts/busybox-dropbear-test.sh
 
   scan:
     runs-on: ubuntu-latest
@@ -71,3 +75,12 @@ jobs:
       - name: Scan dependencies for advisories
         if: ${{ !cancelled() }}
         run: '"$RUNNER_TEMP/bin/osv-scanner" scan source --lockfile=pom.xml'
+
+  # One name for the branch rule to wait for.
+  all-checks:
+    if: always()
+    needs: [test, scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.test.result }}" = success && test "${{ needs.scan.result }}" = success

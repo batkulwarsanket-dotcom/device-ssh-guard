@@ -21,6 +21,8 @@ public record SafetyConfig(
 ) {
 
     public static final String DEFAULT_HOME = "/home/operator";
+    /** Relative paths of the root login start here, but nothing in it may be written. */
+    public static final String ROOT_HOME = "/root";
     public static final String DEFAULT_OVERLAY_MOUNT = "/";
     public static final String TMP = "/tmp";
 
@@ -39,7 +41,9 @@ public record SafetyConfig(
         ceiling("DSG_COOLDOWN_SEC", cooldownSec, 3600);
         requirePlainPath(homeDir);
         requirePlainPath(overlayMount);
-        requireSafeRoot(homeDir);
+        if (!ROOT_HOME.equals(homeDir)) {
+            requireSafeRoot(homeDir);
+        }
         for (String r : writeRoots) {
             requireSafeRoot(r);
         }
@@ -53,11 +57,15 @@ public record SafetyConfig(
                 0, 20, 5, List.of(), DEFAULT_HOME, DEFAULT_OVERLAY_MOUNT);
     }
 
-    public static SafetyConfig fromEnv(Map<String, String> v) {
+    /** Limits for one login. Its home folder is /home/NAME unless DSG_HOME_DIR says otherwise. */
+    public static SafetyConfig fromEnv(Map<String, String> v, String user) {
         SafetyConfig d = defaults();
-        String home = path(v.get("DSG_HOME_DIR"), DEFAULT_HOME);
+        String home = path(v.get("DSG_HOME_DIR"), null);
+        if (home == null) {
+            home = homeOf(user);
+        }
         String overlay = path(v.get("DSG_OVERLAY_MOUNT"), DEFAULT_OVERLAY_MOUNT);
-        List<String> roots = List.of(TMP, home);
+        List<String> roots = ROOT_HOME.equals(home) ? List.of(TMP) : List.of(TMP, home);
         String raw = v.get("DSG_WRITE_ROOTS");
         if (raw != null && !raw.isBlank()) {
             roots = new ArrayList<>();
@@ -83,6 +91,16 @@ public record SafetyConfig(
         }
         return new SafetyConfig(writeRoots, homeMaxBytes, tmpMaxBytes, maxIoErrors, maxCqe, cooldownSec,
                 all, homeDir, overlayMount);
+    }
+
+    private static String homeOf(String user) {
+        if ("root".equals(user)) {
+            return ROOT_HOME;
+        }
+        if (!user.matches("[A-Za-z0-9_][A-Za-z0-9._-]*")) {
+            throw new IllegalArgumentException("set DSG_HOME_DIR to the login's home folder on the device");
+        }
+        return "/home/" + user;
     }
 
     private static int count(String raw, int def) {

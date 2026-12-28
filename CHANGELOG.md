@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.3.0] - 2026-12-28 (test version)
+
+Easier to set up and safer when settings are wrong.
+
+### Added
+- `init` creates the settings file for a device
+- `--host`, `--version` and `commands`
+- Java 17 support
+- `DSG_KEY_PASSPHRASE` for SSH keys with a passphrase
+- IPv6 addresses
+- Automatic tests on macOS, and with BusyBox and the Dropbear SSH server
+- Releases are built by GitHub with a record of where they came from
+
+### Changed
+- **`DSG_PASSWORD` no longer opens an SSH key.** If your key has a passphrase, set `DSG_KEY_PASSPHRASE`
+- **The home folder is now `/home/` and your login name**, not `/home/operator`. `DSG_HOME_DIR` still changes it
+- The `root` login may write only in `/tmp`
+- Setup mistakes are reported as `Setup problem`, and refusals link to the safety rules online
+
+### Fixed
+- Unknown commands and missing options no longer contact the device
+- A wrong `DSG_SSH_KEY` path stops the tool. Before, it silently used the password
+- Time limits are recognised on BusyBox. An ordinary exit code 124 or 137 is no longer reported as a time limit
+
 ## [0.2.1] - 2026-12-28 (test version)
 
 First version tried on a real device: login, read-only commands and a small upload, download and removal in `/tmp`.

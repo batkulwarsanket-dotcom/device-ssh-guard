@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests the built JAR against a temporary SSH server on 127.0.0.1.
-# Needs Linux, Java 21, OpenSSH server and client, and python3. Changes nothing outside its own temporary folders:
+# Needs Linux, Java 17 or later, OpenSSH server and client, and python3. Changes nothing outside its own temporary folders:
 # sudo, reboot, systemctl and dmesg are replaced by harmless stand-ins inside the test server.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -68,8 +68,20 @@ S
 cat > "$BIN/uptime" <<S
 #!/bin/bash
 if [ -e "$STATE/uptime-slow" ]; then exec sleep 47.$$; fi
+if [ -e "$STATE/uptime-143" ]; then exit 143; fi
 if [ -e "$STATE/uptime-long" ]; then exec /bin/head -c 3000000 /dev/zero; fi
 exec /usr/bin/uptime
+S
+# Like BusyBox: the command replaces "timeout" itself and is ended by a signal from a helper process.
+cat > "$BIN/timeout" <<S
+#!/bin/bash
+if [ -e "$STATE/timeout-term" ]; then
+  [ "\$1" = -k ] && shift 2
+  limit=\$1; shift
+  ( for _ in \$(seq \$((limit * 10))); do sleep 0.1; kill -0 \$\$ || exit 0; done; kill \$\$ ) </dev/null >/dev/null 2>&1 &
+  exec "\$@"
+fi
+exec /usr/bin/timeout "\$@"
 S
 cat > "$BIN/reboot" <<S
 #!/bin/bash
@@ -91,9 +103,12 @@ PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); pr
 ssh-keygen -q -t ed25519 -N "" -f "$WORK/host1"
 ssh-keygen -q -t ed25519 -N "" -f "$WORK/host2"
 ssh-keygen -q -t ed25519 -N "" -f "$WORK/user"
+LISTEN6=""
+if python3 -c 'import socket; socket.socket(socket.AF_INET6).bind(("::1",0))' 2>/dev/null; then LISTEN6="ListenAddress ::1"; fi
 start_sshd() {
   cat > "$WORK/sshd_config" <<S
 ListenAddress 127.0.0.1
+$LISTEN6
 Port $PORT
 HostKey $1
 PidFile none
@@ -227,6 +242,13 @@ expect 0 "has been cut" exec -- "uptime"
 rm "$STATE/uptime-long"
 pass "a time limit stops the command, and cut output is reported"
 
+touch "$STATE/timeout-term" "$STATE/uptime-slow"
+expect 2 "stopped on the device" exec --timeout 2 -- "uptime"
+rm "$STATE/uptime-slow"; touch "$STATE/uptime-143"
+expect 143 - exec --timeout 20 -- "uptime"
+rm "$STATE/uptime-143" "$STATE/timeout-term"
+pass "a time limit that ends in SIGTERM is recognised, and an ordinary exit code 143 is kept"
+
 rm -f "$STATE/leaked"
 expect 0 - exec --sudo -- "id"
 check test ! -e "$STATE/leaked"
@@ -270,6 +292,31 @@ if [ "$(id -u)" != 0 ]; then
   chmod 600 "$AUDIT"
   check test ! -e "$REMOTE/unlogged"
   pass "nothing is changed when the audit log cannot be written"
+fi
+
+DSG_SSH_KEY="$WORK/no-such-key" expect 2 "does not exist" probe
+ssh-keygen -q -t ed25519 -N dummy-passphrase -f "$WORK/locked"
+cat "$WORK/locked.pub" >> "$WORK/user.pub"
+DSG_SSH_KEY="$WORK/locked" expect 2 "DSG_KEY_PASSPHRASE" probe
+if grep -q Connecting "$WORK/out"; then echo "FAIL: connected with a locked key"; exit 1; fi
+DSG_SSH_KEY="$WORK/locked" DSG_PASSWORD=dummy-passphrase expect 2 "DSG_KEY_PASSPHRASE" probe
+DSG_SSH_KEY="$WORK/locked" DSG_KEY_PASSPHRASE=dummy-passphrase expect 0 "hostname=" probe
+pass "key problems stop before connecting, and the key has its own passphrase"
+
+mkdir "$WORK/new"
+fresh() { env -u DSG_HOST -u DSG_USER -u DSG_SSH_KEY -u DSG_PASSWORD java -Duser.home="$WORK/user-home" -jar "$JAR" --repo-root "$WORK/new" "$@"; }
+fresh init --host 127.0.0.1 --user "$DSG_USER" --key "$WORK/user" > "$WORK/out" 2>&1
+check test "$(stat -c %a "$WORK/new/.device-ssh-guard/secrets/127.0.0.1.local.env")" = 600
+if fresh --host 127.0.0.1 probe > "$WORK/out" 2>&1; then echo "FAIL: unknown host key accepted"; exit 1; fi
+check grep -q SHA256: "$WORK/out"
+fresh --host 127.0.0.1 --accept-new probe > "$WORK/out" 2>&1
+check grep -q hostname= "$WORK/out"
+pass "a new user gets from init to probe"
+
+if [ -n "$LISTEN6" ]; then
+  expect 0 "hostname=" --host ::1 --accept-new probe
+  expect 0 "Linux" --host ::1 exec -- "uname -a"
+  pass "an IPv6 device works"
 fi
 
 stop_sshd; start_sshd "$WORK/host2"

@@ -23,15 +23,18 @@ public final class DeviceEnv {
     private final Path envFile;
     private final DeviceTarget target;
     private final char[] password;
+    private final char[] keyPassphrase;
     private final Path knownHosts;
     private final SafetyConfig safety;
 
-    private DeviceEnv(Path repoRoot, Path envFile, DeviceTarget target, char[] password, Path knownHosts,
+    private DeviceEnv(Path repoRoot, Path envFile, DeviceTarget target, char[] password,
+                   char[] keyPassphrase, Path knownHosts,
                    SafetyConfig safety) {
         this.repoRoot = repoRoot;
         this.envFile = envFile;
         this.target = target;
         this.password = password;
+        this.keyPassphrase = keyPassphrase;
         this.knownHosts = knownHosts;
         this.safety = safety;
     }
@@ -52,6 +55,11 @@ public final class DeviceEnv {
         return password;
     }
 
+    /** Unlocks the SSH key. Kept apart from the login password; empty when the key has none. */
+    public char[] keyPassphrase() {
+        return keyPassphrase;
+    }
+
     public Path knownHosts() {
         return knownHosts;
     }
@@ -66,23 +74,25 @@ public final class DeviceEnv {
 
         String hostHint = firstNonBlank(processEnv.get("DSG_HOST"));
         if (hostHint.isBlank() && envFileOverride == null) {
-            throw new IOException("Set DSG_HOST to the device address, or pass --env FILE.");
+            throw new SetupException("no device was given. Add --host ADDRESS or set DSG_HOST. For a new device, first run: "
+                    + "init --host ADDRESS --user NAME");
         }
-        Path envFile = envFileOverride != null
-                ? envFileOverride.toAbsolutePath().normalize()
-                : root.resolve(".device-ssh-guard/secrets/" + hostHint + ".local.env");
-
         if (!hostHint.isBlank()) {
             requireHost(hostHint);
         }
+        Path envFile = envFileOverride != null
+                ? envFileOverride.toAbsolutePath().normalize()
+                : SettingsFile.locate(root, hostHint);
+
         if (Files.isRegularFile(envFile)) {
             warnIfReadableByOthers(envFile);
             values.putAll(parseEnvFile(envFile));
         } else if (envFileOverride != null) {
-            throw new IOException("Env file not found: " + envFile);
+            throw new SetupException("the settings file does not exist: " + envFile);
         }
 
         overlay(values, processEnv, "DSG_HOST", "DSG_USER", "DSG_PASSWORD", "DSG_SSH_KEY",
+                "DSG_KEY_PASSPHRASE",
                 "DSG_PORT", "DSG_USE_SUDO", "DSG_KNOWN_HOSTS",
                 "DSG_HOME_DIR", "DSG_OVERLAY_MOUNT", "DSG_WRITE_ROOTS",
                 "DSG_HOME_MAX_BYTES", "DSG_TMP_MAX_BYTES", "DSG_MAX_IO_ERRORS",
@@ -90,15 +100,15 @@ public final class DeviceEnv {
 
         String host = firstNonBlank(values.get("DSG_HOST"));
         if (host.isBlank()) {
-            throw new IOException("DSG_HOST is missing in " + envFile);
+            throw new SetupException("DSG_HOST is missing in " + envFile);
         }
         requireHost(host);
         String user = firstNonBlank(values.get("DSG_USER"), "");
         if (user.isBlank()) {
-            Path example = root.resolve(".device-ssh-guard/secrets/" + host + ".local.env.example");
-            throw new IOException("DSG_USER is missing. Copy "
-                    + (Files.isRegularFile(example) ? example : envFile + ".example")
-                    + " to " + envFile + " and fill DSG_USER / DSG_PASSWORD (gitignored).");
+            throw new SetupException(Files.isRegularFile(envFile)
+                    ? "DSG_USER is missing in " + envFile
+                    : "there are no settings for " + host + " in this folder. Create them with: init --host " + host
+                    + " --user NAME");
         }
 
         int port = DEFAULT_PORT;
@@ -107,18 +117,26 @@ public final class DeviceEnv {
             try {
                 port = Integer.parseInt(portRaw.trim());
             } catch (NumberFormatException e) {
-                throw new IOException("Invalid DSG_PORT: " + portRaw);
+                port = 0;
+            }
+            if (port < 1 || port > 65535) {
+                throw new SetupException("DSG_PORT must be a number from 1 to 65535");
             }
         }
 
         Path keyPath = expandPath(values.get("DSG_SSH_KEY"));
-        boolean keyAuth = keyPath != null && Files.isRegularFile(keyPath);
+        boolean keyAuth = keyPath != null;
+        if (keyAuth && !Files.isRegularFile(keyPath)) {
+            throw new SetupException("the SSH key file does not exist: " + keyPath + ". Correct DSG_SSH_KEY");
+        }
         String pass = values.get("DSG_PASSWORD");
         char[] password = (pass == null || pass.isBlank()) ? new char[0] : pass.toCharArray();
 
+        String phrase = values.get("DSG_KEY_PASSPHRASE");
+        char[] keyPassphrase = (phrase == null || phrase.isBlank()) ? new char[0] : phrase.toCharArray();
+
         if (!keyAuth && password.length == 0) {
-            throw new IOException("No usable DSG_SSH_KEY and no DSG_PASSWORD in " + envFile
-                    + " (or process env). Fill the gitignored .local.env file.");
+            throw new SetupException("there is no login yet. Set DSG_SSH_KEY (safer) or DSG_PASSWORD in " + envFile);
         }
 
         boolean useSudo = parseBool(values.get("DSG_USE_SUDO"), !"root".equalsIgnoreCase(user));
@@ -131,16 +149,16 @@ public final class DeviceEnv {
         DeviceTarget target = new DeviceTarget(host, port, user, keyAuth, keyPath, useSudo);
         SafetyConfig safety;
         try {
-            safety = SafetyConfig.fromEnv(values);
+            safety = SafetyConfig.fromEnv(values, user);
         } catch (IllegalArgumentException e) {
-            throw new IOException("Invalid safety setting in " + envFile + ": " + e.getMessage());
+            throw new SetupException("invalid safety setting: " + e.getMessage());
         }
-        return new DeviceEnv(root, envFile, target, password, knownHosts, safety);
+        return new DeviceEnv(root, envFile, target, password, keyPassphrase, knownHosts, safety);
     }
 
-    private static void requireHost(String host) throws IOException {
-        if (!host.matches("[A-Za-z0-9][A-Za-z0-9.:_-]*")) {
-            throw new IOException("DSG_HOST must be a host name or IP address");
+    static void requireHost(String host) throws SetupException {
+        if (!host.matches("[A-Za-z0-9:][A-Za-z0-9.:_-]*")) {
+            throw new SetupException("the device must be a host name or IP address (--host or DSG_HOST)");
         }
     }
 

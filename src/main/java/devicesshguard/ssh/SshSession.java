@@ -1,5 +1,6 @@
 package devicesshguard.ssh;
 
+import devicesshguard.config.SetupException;
 import devicesshguard.safety.PolicyViolation;
 import devicesshguard.safety.SafetyGate;
 import devicesshguard.safety.UploadLock;
@@ -54,6 +55,7 @@ public final class SshSession implements Closeable {
     public static SshSession open(
             DeviceTarget device,
             char[] password,
+            char[] keyPassphrase,
             Path knownHosts,
             boolean acceptNew,
             boolean trustChanged,
@@ -64,12 +66,13 @@ public final class SshSession implements Closeable {
             throw new IllegalArgumentException("A SafetyGate is required: uploads and commands are always guarded.");
         }
         PrintStream err = log == null ? System.err : log;
+        KeyProvider key = device.keyAuth() ? loadKey(device, keyPassphrase) : null;
         File kh = knownHosts.toFile();
         HostKeyStore.ensureFile(kh);
 
         err.println("Connecting to " + device.user() + "@" + device.host() + ":" + device.port() + " ...");
 
-        SSHClient authenticated = connectAndAuth(device, password, kh, acceptNew, trustChanged, err);
+        SSHClient authenticated = connectAndAuth(device, password, key, kh, acceptNew, trustChanged, err);
         authenticated.getConnection().getKeepAlive().setKeepAliveInterval(20);
         SshSession session = new SshSession(authenticated, device, password, err, gate);
         err.println("Authenticated.");
@@ -91,32 +94,28 @@ public final class SshSession implements Closeable {
     private static SSHClient connectAndAuth(
             DeviceTarget device,
             char[] password,
+            KeyProvider key,
             File knownHosts,
             boolean acceptNew,
             boolean trustChanged,
             PrintStream err
     ) throws IOException {
-        boolean keyTried = false;
-        if (device.keyAuth() && device.privateKeyPath() != null && Files.isRegularFile(device.privateKeyPath())) {
-            keyTried = true;
+        if (key != null) {
             SSHClient keyClient = newClient(knownHosts, acceptNew, trustChanged, err);
             try {
                 keyClient.connect(device.host(), device.port());
-                KeyProvider keys = loadKey(keyClient, device, password);
-                keyClient.authPublickey(device.user(), keys);
+                keyClient.authPublickey(device.user(), key);
                 return keyClient;
             } catch (IOException e) {
                 closeQuietly(keyClient);
                 if (!(e instanceof UserAuthException) || password == null || password.length == 0) {
                     throw e;
                 }
-                err.println("Key auth failed; falling back to password.");
+                err.println("The device did not accept the SSH key; trying the password.");
             }
         }
         if (password == null || password.length == 0) {
-            throw new IOException(keyTried
-                    ? "Key auth failed and no password is configured."
-                    : "No password supplied and no usable private key.");
+            throw new IOException("no login is configured");
         }
         SSHClient passClient = newClient(knownHosts, acceptNew, trustChanged, err);
         try {
@@ -129,15 +128,18 @@ public final class SshSession implements Closeable {
         }
     }
 
-    private static KeyProvider loadKey(SSHClient client, DeviceTarget device, char[] password) throws IOException {
+    /** Opens the key before connecting, so a wrong passphrase never reaches the device or falls back to a password. */
+    private static KeyProvider loadKey(DeviceTarget device, char[] passphrase) throws IOException {
         String path = device.privateKeyPath().toString();
-        try {
-            return client.loadKeys(path);
-        } catch (IOException first) {
-            if (password == null || password.length == 0) {
-                throw first;
-            }
-            return client.loadKeys(path, password);
+        try (SSHClient reader = new SSHClient(new DefaultConfig())) {
+            KeyProvider key = passphrase == null || passphrase.length == 0
+                    ? reader.loadKeys(path) : reader.loadKeys(path, passphrase.clone());
+            key.getPrivate();
+            key.getPublic();
+            return key;
+        } catch (IOException | RuntimeException e) {
+            throw new SetupException("the SSH key could not be opened: " + path
+                    + ". If it has a passphrase, set DSG_KEY_PASSPHRASE");
         }
     }
 
@@ -466,6 +468,8 @@ public final class SshSession implements Closeable {
 
     /** The command was sent, but the connection ended or timed out before its result arrived. */
     static final class StateUnknownException extends IOException {
+        private static final long serialVersionUID = 1L;
+
         StateUnknownException(String message, Throwable cause) {
             super(message, cause);
         }
@@ -492,6 +496,7 @@ public final class SshSession implements Closeable {
                 ? "sudo -S -p " + sq(prompt) + " -- sh -c " + sq("exec </dev/null\n" + limited)
                 : "sh -c " + sq(limited);
         try (Session session = ssh.startSession()) {
+            long started = System.nanoTime();
             Session.Command cmd = session.exec(command);
             OutputStream in = cmd.getOutputStream();
             Capture out = new Capture(cmd.getInputStream(), sink, null, null, null);
@@ -516,17 +521,32 @@ public final class SshSession implements Closeable {
             out.finish();
             err.finish();
             Integer status = cmd.getExitStatus();
-            if (status == null) {
-                throw new StateUnknownException("the connection closed without a result", null);
-            }
-            if (status == 124 || status == 137) {
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            String signal = cmd.getExitSignal() == null ? null : cmd.getExitSignal().name();
+            if (hitTimeLimit(status, signal, elapsedMs, timeoutSec)) {
                 throw new IOException("the command was stopped on the device (time limit " + timeoutSec + " s)");
+            }
+            if (status == null) {
+                throw new StateUnknownException(signal == null ? "the connection closed without a result"
+                        : "the command was ended on the device by signal " + signal, null);
             }
             if (out.failure != null) {
                 throw new IOException("output could not be saved: " + out.failure.getMessage(), out.failure);
             }
             return new ExecResult(status, out.text(), err.text(), out.truncated || err.truncated);
         }
+    }
+
+    /**
+     * GNU timeout ends with 124 or 137. BusyBox instead lets the command die from the signal, seen as 143, 137 or
+     * a signal without a code. An ordinary command can end the same way, so the time that passed decides.
+     */
+    static boolean hitTimeLimit(Integer status, String signal, long elapsedMs, int timeoutSec) {
+        if (elapsedMs < timeoutSec * 1000L) {
+            return false;
+        }
+        return status == null ? "TERM".equals(signal) || "KILL".equals(signal)
+                : status == 124 || status == 137 || status == 143;
     }
 
     /** Reads one output stream. For stderr under sudo it also answers sudo's prompt, once. */
