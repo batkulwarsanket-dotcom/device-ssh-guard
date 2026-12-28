@@ -142,6 +142,8 @@ wait_for() { for _ in $(seq 100); do [ -e "$1" ] && return; sleep 0.1; done; ech
 # ---------------------------------------------------------------- tests
 expect 2 "SHA256:" probe
 check test ! -s "$PC/.device-ssh-guard/secrets/known_hosts"
+check test "$(wc -l < "$WORK/out")" -le 4
+if grep -qE '^[[:space:]]+at |Exception' "$WORK/out"; then echo "FAIL: technical error text"; exit 1; fi
 pass "an unknown host key is refused"
 expect 0 "hostname=" --accept-new probe
 expect 0 "hostname=" probe
@@ -235,6 +237,11 @@ DSG_PASSWORD=wrong expect 1 - exec --sudo -- "id"
 rm "$STATE/sudo-password"
 pass "the sudo password is sent only when sudo asks"
 
+echo "[    0.000000] Booting Linux" > "$STATE/dmesg"
+expect 0 "uploaded" upload --local "$PC/data.bin" --remote "$REMOTE/logged"
+if grep -q "kernel log" "$WORK/out"; then echo "FAIL: warning about a complete log"; exit 1; fi
+echo "<6>[  999.123456] later line" > "$STATE/dmesg"
+expect 0 "older storage errors are not counted" upload --local "$PC/data.bin" --remote "$REMOTE/logged"
 echo "blk_update_request: I/O error" > "$STATE/dmesg"
 expect 3 "I/O errors" upload --local "$PC/data.bin" --remote "blocked.bin"
 expect 3 "I/O errors" remove --remote "sub name.bin"

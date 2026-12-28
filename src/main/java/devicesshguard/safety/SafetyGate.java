@@ -174,6 +174,9 @@ public final class SafetyGate {
     private DeviceGuard.Health health(Runner runner) throws IOException {
         DeviceGuard.Health h = DeviceGuard.parse(runner.run(DeviceGuard.remoteScript(cfg), true, 30));
         log.println("Health: " + h.summary());
+        if (h.logWarning() != null) {
+            log.println("warning: " + h.logWarning());
+        }
         return h;
     }
 

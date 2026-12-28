@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.1] - 2026-12-28 (test version)
+
+First version tried on a real device: login, read-only commands and a small upload, download and removal in `/tmp`.
+
+### Fixed
+- Warn when the kernel log does not reach back to startup, because older storage errors are then not counted.
+  Messages no longer claim to cover everything "since boot"
+- Refusing a host key prints only a short message, without library errors
+
 ## [0.2.0] - 2026-12-25 (test version)
 
 The project is now called **device-ssh-guard**. It was `rtu-lab-cli` in 0.1.0. **Not yet tested on real devices.**

@@ -41,6 +41,8 @@ wc, which, whoami, zcat
 | `DSG_COOLDOWN_SEC` | 5 | 3600 |
 
 ## Known limits
+- Storage errors are counted in the kernel log, which keeps only the newest messages. On a device that has run for
+  long, older errors are gone. The tool warns when the log does not reach back to startup.
 - `exec` checks paths as typed. It can read through a link, for example from `/tmp/x` to a device file.
 - `exec` can read any ordinary file the login user can read, including files that hold secrets. With `--sudo`, that is
   every such file.

@@ -21,12 +21,31 @@ public final class DeviceGuard {
             Long tmpFreeKb,
             Long memAvailKb,
             Long uptimeSec,
-            boolean tmpInRam
+            boolean tmpInRam,
+            Long logStartSec
     ) {
         public String summary() {
             return "overlay=" + overlayMode + " data=" + dataMode + " ioErrors=" + ioErrors
                     + " cqe=" + cqeRecoveries + " roRemounts=" + readOnlyRemounts
-                    + " tmpFreeKB=" + tmpFreeKb + " memAvailKB=" + memAvailKb + " uptimeS=" + uptimeSec + " tmpInRam=" + tmpInRam;
+                    + " tmpFreeKB=" + tmpFreeKb + " memAvailKB=" + memAvailKb + " uptimeS=" + uptimeSec + " tmpInRam=" + tmpInRam
+                    + " logStartS=" + logStartSec;
+        }
+
+        /** The kernel log has limited space: on a device that has run for long, its oldest lines are gone. */
+        public String logWarning() {
+            if (ioErrors == null) {
+                return null; // the log could not be read; flash writes are refused anyway
+            }
+            if (logStartSec == null) {
+                return "could not tell how far back the kernel log goes; older storage errors may be missing";
+            }
+            if (logStartSec <= 60) {
+                return null;
+            }
+            String covered = uptimeSec == null ? "part of the time"
+                    : "about the last " + Math.max(1, (uptimeSec - logStartSec) / 3600) + " h of "
+                    + Math.max(1, uptimeSec / 3600) + " h";
+            return "the kernel log covers only " + covered + " since startup; older storage errors are not counted";
         }
     }
 
@@ -39,6 +58,7 @@ public final class DeviceGuard {
                 "echo OVERLAY=$(grep -F ' " + cfg.overlayMount() + " ' /proc/mounts | tail -n 1 | awk '{print $4}' | cut -d, -f1)",
                 "echo DATA=$(grep -E ' /data ' /proc/mounts | head -n 1 | awk '{print $4}' | cut -d, -f1)",
                 "if dmesg >/dev/null 2>&1; then echo DMESG=ok; else echo DMESG=denied; fi",
+                "echo LOGSTART=$(dmesg 2>/dev/null | head -n 1 | sed -n 's/^[^[]*\\[ *\\([0-9][0-9]*\\)\\..*/\\1/p')",
                 "echo IOERR=$(dmesg 2>/dev/null | grep -c 'I/O error')",
                 "echo CQE=$(dmesg 2>/dev/null | grep -c 'CQE recovery')",
                 "echo RO=$(dmesg 2>/dev/null | grep -c 'Remounting filesystem read-only')",
@@ -66,7 +86,8 @@ public final class DeviceGuard {
                 toLong(kv.get("TMPFREE")),
                 toLong(kv.get("MEMAVAIL")),
                 toLong(kv.get("UPTIME")),
-                "tmpfs".equals(kv.get("TMPTYPE")) || "ramfs".equals(kv.get("TMPTYPE")));
+                "tmpfs".equals(kv.get("TMPTYPE")) || "ramfs".equals(kv.get("TMPTYPE")),
+                toLong(kv.get("LOGSTART")));
     }
 
     /** Can the overlay (home folder, /etc, /usr/bin, /var/log) be written right now? */
@@ -80,15 +101,15 @@ public final class DeviceGuard {
                     + "so the flash health is unknown; writing to the overlay is refused (use /tmp)");
         }
         if (h.ioErrors() > cfg.maxIoErrors()) {
-            return RemotePathPolicy.Decision.deny("the flash logged " + h.ioErrors() + " I/O errors since boot "
+            return RemotePathPolicy.Decision.deny("the flash logged " + h.ioErrors() + " I/O errors in the kernel log "
                     + "(limit " + cfg.maxIoErrors() + "); writing to the overlay is refused (use /tmp)");
         }
         if (h.cqeRecoveries() != null && h.cqeRecoveries() > cfg.maxCqe()) {
             return RemotePathPolicy.Decision.deny("the flash command queue was reset " + h.cqeRecoveries()
-                    + " times since boot (limit " + cfg.maxCqe() + "); writing to the overlay is refused (use /tmp)");
+                    + " times in the kernel log (limit " + cfg.maxCqe() + "); writing to the overlay is refused (use /tmp)");
         }
         if (h.readOnlyRemounts() != null && h.readOnlyRemounts() > 0) {
-            return RemotePathPolicy.Decision.deny("a filesystem was remounted read-only since boot; "
+            return RemotePathPolicy.Decision.deny("the kernel log shows a filesystem remounted read-only; "
                     + "writing to the overlay is refused (use /tmp)");
         }
         return RemotePathPolicy.Decision.ok();

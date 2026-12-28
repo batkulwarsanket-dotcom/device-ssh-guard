@@ -99,6 +99,15 @@ class DeviceGuardTest {
     }
 
     @Test
+    void warnsWhenTheLogDoesNotReachBackToStartup() {
+        assertNull(health(HEALTHY + "LOGSTART=0\n").logWarning());
+        String w = health(HEALTHY.replace("UPTIME=86400", "UPTIME=836790") + "LOGSTART=757801\n").logWarning();
+        assertTrue(w.contains("last 21 h of 232 h"), w);
+        assertTrue(health(HEALTHY).logWarning().contains("could not tell"));
+        assertNull(health(HEALTHY.replace("DMESG=ok", "DMESG=denied")).logWarning());
+    }
+
+    @Test
     void tmpOnDiskIsRecognised() {
         assertFalse(health(HEALTHY).tmpInRam());
         assertTrue(health(HEALTHY + "TMPTYPE=tmpfs\n").tmpInRam());

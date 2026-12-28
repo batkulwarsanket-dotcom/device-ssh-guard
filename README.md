@@ -5,8 +5,10 @@ Safer SSH commands and file uploads for embedded Linux devices.
 Many field devices run from flash storage that wears out. One careless upload can fill or damage a
 partition. This tool checks each command and upload before it reaches the device.
 
-**Status:** test version (0.2.0). It passes automated tests against a temporary SSH server but has **not yet been
-tried on real devices**. Use it only on lab devices that you can recover.
+**Status:** test version (0.2.1). It passes automated tests against a temporary SSH server. On **one real ARM Linux
+device**, login, read-only commands and a small upload, download and removal in `/tmp` have worked. Larger uploads,
+flash writes, service restarts and reboots have not been tried on real devices. Use it only on lab devices that you
+can recover.
 
 ## What it does
 

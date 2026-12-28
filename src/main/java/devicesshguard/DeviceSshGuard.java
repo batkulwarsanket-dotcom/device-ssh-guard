@@ -9,6 +9,9 @@ import devicesshguard.ssh.DeviceTarget;
 import devicesshguard.ssh.ExecResult;
 import devicesshguard.ssh.SshSession;
 
+import net.schmizz.sshj.common.DisconnectReason;
+import net.schmizz.sshj.transport.TransportException;
+
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Path;
@@ -39,7 +42,11 @@ public final class DeviceSshGuard {
     }
 
     public static void main(String[] args) {
-        System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", "warn");
+        // Failures are reported once, in plain words, below. For library details run with
+        // java -Dorg.slf4j.simpleLogger.defaultLogLevel=debug -jar ...
+        if (System.getProperty("org.slf4j.simpleLogger.defaultLogLevel") == null) {
+            System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", "off");
+        }
         System.setProperty("org.slf4j.simpleLogger.showThreadName", "false");
         int code = run(args, System.out, System.err);
         System.exit(code);
@@ -77,6 +84,10 @@ public final class DeviceSshGuard {
         } catch (IllegalArgumentException e) {
             err.println(e.getMessage());
             usage(err);
+            return EXIT_CONNECT;
+        } catch (TransportException e) {
+            err.println("SSH failed: " + (e.getDisconnectReason() == DisconnectReason.HOST_KEY_NOT_VERIFIABLE
+                    ? "the host key was not accepted; no login was sent" : e.getMessage()));
             return EXIT_CONNECT;
         } catch (IOException e) {
             err.println("SSH failed: " + e.getMessage());
