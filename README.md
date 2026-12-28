@@ -87,7 +87,7 @@ or as protection against an attacker. It prevents mistakes. Anyone with the same
 
 | | Tested |
 |---|---|
-| Your computer | Automatic tests on Windows, Linux and macOS (Intel) with Java 17 and 21 |
+| Your computer | Automatic tests on Windows and Linux with Java 17 and 21. macOS should work, but is not tested yet |
 | SSH servers | Automatic tests with OpenSSH, and with Dropbear on BusyBox in a container |
 | Real devices | **One** ARM Linux device: login, read-only commands, and small files in `/tmp` |
 | Not tried on a real device | Large uploads, writes to flash, service restarts and reboots |

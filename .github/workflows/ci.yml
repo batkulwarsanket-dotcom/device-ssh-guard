@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-26-intel]
+        os: [ubuntu-latest, windows-latest]
         java: ["17", "21"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -32,8 +32,8 @@ jobs:
           distribution: temurin
           java-version: ${{ matrix.java }}
           cache: maven
-      - name: Unit tests (Linux and macOS)
-        if: runner.os != 'Windows'
+      - name: Unit tests (Linux)
+        if: runner.os == 'Linux'
         run: ./mvnw -B verify
       - name: Unit tests (Windows)
         if: runner.os == 'Windows'

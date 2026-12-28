@@ -10,7 +10,7 @@ Easier to set up and safer when settings are wrong.
 - Java 17 support
 - `DSG_KEY_PASSPHRASE` for SSH keys with a passphrase
 - IPv6 addresses
-- Automatic tests on macOS, and with BusyBox and the Dropbear SSH server
+- Automatic tests with BusyBox and the Dropbear SSH server
 - Releases are built by GitHub with a record of where they came from
 
 ### Changed
