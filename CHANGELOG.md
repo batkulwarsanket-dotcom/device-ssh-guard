@@ -23,6 +23,7 @@ Easier to set up and safer when settings are wrong.
 - Unknown commands and missing options no longer contact the device
 - A wrong `DSG_SSH_KEY` path stops the tool. Before, it silently used the password
 - Uploads and removals work on devices without `sudo`
+- Uploads to devices with the Dropbear SSH server. Some versions dropped the last few KB, so the upload was refused
 - Time limits are recognised on BusyBox. An ordinary exit code 124 or 137 is no longer reported as a time limit
 
 ## [0.2.1] - 2026-12-28 (test version)

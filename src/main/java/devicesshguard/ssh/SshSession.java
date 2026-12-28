@@ -143,9 +143,9 @@ public final class SshSession implements Closeable {
         }
     }
 
-    private static void closeQuietly(SSHClient client) {
+    private static void closeQuietly(Closeable c) {
         try {
-            client.close();
+            c.close();
         } catch (IOException ignored) {
             // original failure is the interesting one
         }
@@ -431,7 +431,7 @@ public final class SshSession implements Closeable {
                 + "umask 077\nset -C\n"                       // noclobber: never follow or reuse an existing name
                 + ": > " + part + " || exit 21\n"
                 + "trap 'rm -f " + part + "' EXIT\ntrap 'exit 29' HUP INT TERM\n"
-                + "cat >> " + part + " || exit 22\n"
+                + "head -c " + size + " >> " + part + " || exit 22\n"
                 + "[ \"$(wc -c < " + part + " | tr -d ' ')\" = " + size + " ] || exit 23\n"
                 + "s=$(sha256sum " + part + ") || exit 24\n[ \"${s%% *}\" = " + sha + " ] || exit 24\n"
                 + "if [ -L " + t.file() + " ]; then exit 25; fi\n"
@@ -486,7 +486,7 @@ public final class SshSession implements Closeable {
     /**
      * Runs a script with a time limit that the device itself enforces when it has a usable {@code timeout}.
      *
-     * @param stdin data for the script, or null for none; not possible together with sudo
+     * @param stdin data for the script, which must know its length, or null for none; not possible together with sudo
      * @param sink  receives raw stdout, or null to capture it
      */
     private ExecResult run(String script, int timeoutSec, boolean sudo, InputStream stdin, OutputStream sink)
@@ -511,14 +511,17 @@ public final class SshSession implements Closeable {
             Capture err = new Capture(cmd.getErrorStream(), null, sudo ? prompt : null, in, password);
             out.start();
             err.start();
-            if (!sudo) {
-                try (in) {
-                    if (stdin != null) {
-                        stdin.transferTo(in);
-                    }
+            if (stdin != null) {
+                // End-of-input is not sent after the data: some Dropbear versions then drop the last few KB.
+                // The script knows how much to read. Input ends early only if sending failed.
+                try {
+                    stdin.transferTo(in);
+                    in.flush();
                 } catch (IOException e) {
-                    // the script may have stopped early; its exit code says why
+                    closeQuietly(in); // the script may have stopped early; its exit code says why
                 }
+            } else if (!sudo) {
+                closeQuietly(in);
             }
             try {
                 cmd.join(timeoutSec + 15L, TimeUnit.SECONDS);

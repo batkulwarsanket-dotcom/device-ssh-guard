@@ -45,15 +45,17 @@ fi
 if IFS= read -r -t 0.5 leaked; then printf '%s' "\$leaked" > "$STATE/leaked"; fi
 exec "\$@"
 S
-cat > "$BIN/cat" <<S
+# "head -c SIZE" receives an upload.
+cat > "$BIN/head" <<S
 #!/bin/bash
-if [ -e "$STATE/cat-fail" ]; then /bin/head -c 100; exit 1; fi
-if [ -e "$STATE/cat-slow" ]; then
+[ "\$1" = -c ] || exec /usr/bin/head "\$@"
+if [ -e "$STATE/receive-fail" ]; then /usr/bin/head -c 100; exit 1; fi
+if [ -e "$STATE/receive-slow" ]; then
   mkdir "$STATE/busy" 2>/dev/null || touch "$STATE/overlap"
-  touch "$STATE/started"; /bin/head -c 1000; sleep 3; /bin/cat; r=\$?
+  touch "$STATE/started"; /usr/bin/head -c 1000; sleep 3; /usr/bin/head -c \$((\$2 - 1000)); r=\$?
   rmdir "$STATE/busy"; exit \$r
 fi
-exec /bin/cat "\$@"
+exec /usr/bin/head "\$@"
 S
 cat > "$BIN/sha256sum" <<S
 #!/bin/bash
@@ -203,14 +205,14 @@ pass "an existing .part link is not followed"
 echo old > "$REMOTE/keep"
 touch "$STATE/sha-bad"
 expect 2 "SHA-256 check" upload --local "$PC/data.bin" --remote "$REMOTE/keep"
-rm "$STATE/sha-bad"; touch "$STATE/cat-fail"
+rm "$STATE/sha-bad"; touch "$STATE/receive-fail"
 expect 2 "disk full" upload --local "$PC/data.bin" --remote "$REMOTE/keep"
-rm "$STATE/cat-fail"
+rm "$STATE/receive-fail"
 check test "$(cat "$REMOTE/keep")" = old
 no_parts
 pass "a wrong checksum or full disk leaves the old file untouched"
 
-touch "$STATE/cat-slow"
+touch "$STATE/receive-slow"
 java -Duser.home="$WORK/user-home" -jar "$JAR" --repo-root "$PC" upload --local "$PC/data.bin" --remote "$REMOTE/keep" >/dev/null 2>&1 &
 CLIENT=$!
 wait_for "$STATE/started"
@@ -228,7 +230,7 @@ mkdir -p "$WORK/pc2/.device-ssh-guard/secrets"; cp "$PC/.device-ssh-guard/secret
 java -Duser.home="$WORK/user-home" -jar "$JAR" --repo-root "$WORK/pc2" upload --local "$PC/data.bin" --remote "$REMOTE/two" > "$WORK/two" 2>&1 & B=$!
 wait "$A" || { cat "$WORK/one"; exit 1; }
 wait "$B" || { cat "$WORK/two"; exit 1; }
-rm "$STATE/cat-slow"
+rm "$STATE/receive-slow"
 check test ! -e "$STATE/overlap"
 check cmp "$REMOTE/one" "$REMOTE/two"
 pass "two uploads from different folders run one after the other"
