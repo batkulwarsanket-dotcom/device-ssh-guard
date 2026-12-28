@@ -18,7 +18,7 @@ wc, which, whoami, zcat
 
 ## Changes
 1. `upload` and `remove` are limited to `/tmp` and `DSG_HOME_DIR`. `--allow-write /data/<folder>` opens one more
-   folder for one command.
+   folder for one command. The `root` login may write only in `/tmp`.
 2. The real folder is resolved on the device. A path that is itself a link is refused.
 3. Before a flash write, the overlay must be mounted `rw`, with no read-only remounts, no I/O errors and at most
    20 `CQE recovery` messages in the kernel log. If the log cannot be read, the write is refused.
@@ -31,9 +31,9 @@ wc, which, whoami, zcat
 ## Settings
 | Key | Default | Maximum |
 |---|---|---|
-| `DSG_HOME_DIR` | `/home/operator` | |
+| `DSG_HOME_DIR` | `/home/` and the login name | |
 | `DSG_OVERLAY_MOUNT` | `/` | |
-| `DSG_WRITE_ROOTS` | `/tmp` and `DSG_HOME_DIR` | system folders are refused |
+| `DSG_WRITE_ROOTS` | `/tmp` and `DSG_HOME_DIR`; for `root` only `/tmp` | system folders are refused |
 | `DSG_HOME_MAX_BYTES` | 1 MB | 16 MB |
 | `DSG_TMP_MAX_BYTES` | 128 MB | 1 GB |
 | `DSG_MAX_IO_ERRORS` | 0 | 10 |
@@ -50,6 +50,7 @@ wc, which, whoami, zcat
 - Someone who can write to the target folder can still change files between the last check and the final rename.
 - The lock covers one user on one computer. The same device under two names has two locks.
 - Time limits are enforced on the device only if it has a compatible `timeout` program. Otherwise a command may keep
-  running after the tool gives up, and the tool says so.
+  running after the tool gives up, and the tool says so. BusyBox stops only the main program, so other parts of a
+  command with `|` can run on.
 - If the device loses power during an upload, a hidden `.dsg-*.part` file can remain.
 - Other SSH tools and services on the device are not covered.

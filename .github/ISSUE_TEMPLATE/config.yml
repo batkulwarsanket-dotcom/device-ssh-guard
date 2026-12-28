@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or idea
+    url: https://github.com/batkulwarsanket-dotcom/device-ssh-guard/discussions
+    about: Ask for help or talk about an idea.
+  - name: Security problem
+    url: https://github.com/batkulwarsanket-dotcom/device-ssh-guard/security/advisories/new
+    about: Report it privately.

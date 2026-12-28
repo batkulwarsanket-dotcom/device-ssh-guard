@@ -1,7 +1,10 @@
 package devicesshguard;
 
 import devicesshguard.config.DeviceEnv;
+import devicesshguard.config.SettingsFile;
+import devicesshguard.config.SetupException;
 import devicesshguard.safety.AuditLog;
+import devicesshguard.safety.ExecPolicy;
 import devicesshguard.safety.PolicyViolation;
 import devicesshguard.safety.SafetyConfig;
 import devicesshguard.safety.SafetyGate;
@@ -48,11 +51,11 @@ public final class DeviceSshGuard {
             System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", "off");
         }
         System.setProperty("org.slf4j.simpleLogger.showThreadName", "false");
-        int code = run(args, System.out, System.err);
+        int code = run(args, System.getenv(), System.out, System.err);
         System.exit(code);
     }
 
-    static int run(String[] args, PrintStream out, PrintStream err) {
+    static int run(String[] args, Map<String, String> environment, PrintStream out, PrintStream err) {
         if (args == null || args.length == 0 || isHelp(args[0])) {
             usage(out);
             return args == null || args.length == 0 ? EXIT_CONNECT : 0;
@@ -63,7 +66,29 @@ public final class DeviceSshGuard {
                 usage(out);
                 return 0;
             }
-            DeviceEnv env = DeviceEnv.load(opt.repoRoot, opt.envFile, processEnv());
+            switch (opt.command) {
+                case "version" -> {
+                    out.println("device-ssh-guard " + version());
+                    return 0;
+                }
+                case "commands" -> {
+                    out.println("exec accepts these read-only commands, with safe options only:");
+                    out.println(wrap(String.join(", ", ExecPolicy.allowedCommands())));
+                    out.println("Rules: " + docs("SAFETY.md"));
+                    return 0;
+                }
+                case "init" -> {
+                    init(opt, out);
+                    return 0;
+                }
+                default -> {
+                }
+            }
+            Map<String, String> settings = new HashMap<>(environment);
+            if (opt.host != null) {
+                settings.put("DSG_HOST", opt.host);
+            }
+            DeviceEnv env = DeviceEnv.load(opt.repoRoot, opt.envFile, settings);
             SafetyConfig cfg = env.safety().withExtraAllow(opt.allowWrite);
             Path logDir = env.repoRoot().resolve(".device-ssh-guard/logs");
             SafetyGate gate = new SafetyGate(cfg, new AuditLog(logDir.resolve("audit.log")),
@@ -73,17 +98,20 @@ public final class DeviceSshGuard {
                 return 0;
             }
             try (SshSession session = SshSession.open(
-                    env.target(), env.password(), env.knownHosts(),
+                    env.target(), env.password(), env.keyPassphrase(), env.knownHosts(),
                     opt.acceptNew, opt.trustChanged, err, gate)) {
                 return dispatch(opt, session, env.target(), out, err);
             }
         } catch (PolicyViolation e) {
             err.println("REFUSED: " + e.getMessage());
-            err.println("The requested operation was not performed. See docs/SAFETY.md.");
+            err.println("The requested operation was not performed. Rules: " + docs("SAFETY.md"));
             return EXIT_POLICY;
         } catch (IllegalArgumentException e) {
             err.println(e.getMessage());
-            usage(err);
+            err.println("Run with --help to see all commands and options.");
+            return EXIT_CONNECT;
+        } catch (SetupException e) {
+            err.println("Setup problem: " + e.getMessage());
             return EXIT_CONNECT;
         } catch (TransportException e) {
             err.println("SSH failed: " + (e.getDisconnectReason() == DisconnectReason.HOST_KEY_NOT_VERIFIABLE
@@ -102,24 +130,16 @@ public final class DeviceSshGuard {
     private static boolean offlineCheck(CliOptions opt, SafetyGate gate, PrintStream out) throws PolicyViolation {
         switch (opt.command) {
             case "upload" -> {
-                if (opt.local != null && opt.remote != null) {
-                    gate.precheckUpload(opt.local, opt.remote);
-                }
+                gate.precheckUpload(opt.local, opt.remote);
             }
             case "download" -> {
-                if (opt.remote != null) {
-                    gate.precheckDownload(opt.remote);
-                }
+                gate.precheckDownload(opt.remote);
             }
             case "exec" -> {
-                if (opt.remoteCommand != null && !opt.remoteCommand.isBlank()) {
-                    gate.precheckExec(opt.remoteCommand);
-                }
+                gate.precheckExec(opt.remoteCommand);
             }
             case "remove" -> {
-                if (opt.remote != null) {
-                    gate.precheckRemove(opt.remote);
-                }
+                gate.precheckRemove(opt.remote);
             }
             case "service" -> gate.precheckService(opt.service, opt.confirmService);
             case "reboot" -> gate.precheckReboot(opt.confirmReboot);
@@ -148,10 +168,6 @@ public final class DeviceSshGuard {
                 yield 0;
             }
             case "exec" -> {
-                if (opt.remoteCommand == null || opt.remoteCommand.isBlank()) {
-                    err.println("exec requires a command after --");
-                    yield EXIT_CONNECT;
-                }
                 ExecResult r = session.exec(opt.remoteCommand, opt.sudo, opt.timeoutSec);
                 printResult(out, target.host(), r);
                 if (r.truncated()) {
@@ -160,30 +176,18 @@ public final class DeviceSshGuard {
                 yield r.exitCode();
             }
             case "upload" -> {
-                if (opt.local == null || opt.remote == null) {
-                    err.println("upload requires --local and --remote");
-                    yield EXIT_CONNECT;
-                }
                 session.upload(opt.local, opt.remote);
                 printBanner(out, target.host(), 0);
                 out.println("uploaded " + opt.local + " -> " + opt.remote);
                 yield 0;
             }
             case "download" -> {
-                if (opt.local == null || opt.remote == null) {
-                    err.println("download requires --local and --remote");
-                    yield EXIT_CONNECT;
-                }
                 session.download(opt.remote, opt.local, opt.overwrite);
                 printBanner(out, target.host(), 0);
                 out.println("downloaded " + opt.remote + " -> " + opt.local);
                 yield 0;
             }
             case "remove" -> {
-                if (opt.remote == null) {
-                    err.println("remove requires --remote");
-                    yield EXIT_CONNECT;
-                }
                 session.remove(opt.remote);
                 printBanner(out, target.host(), 0);
                 out.println("removed " + opt.remote);
@@ -200,11 +204,7 @@ public final class DeviceSshGuard {
                 out.println("reboot requested on " + target.host());
                 yield 0;
             }
-            default -> {
-                err.println("Unknown command: " + opt.command);
-                usage(err);
-                yield EXIT_CONNECT;
-            }
+            default -> throw new IllegalArgumentException("Unknown command: " + opt.command);
         };
     }
 
@@ -229,10 +229,37 @@ public final class DeviceSshGuard {
         }
     }
 
-    private static Map<String, String> processEnv() {
-        Map<String, String> env = new HashMap<>();
-        env.putAll(System.getenv());
-        return env;
+    private static void init(CliOptions opt, PrintStream out) throws IOException {
+        Path root = (opt.repoRoot == null ? Path.of("") : opt.repoRoot).toAbsolutePath().normalize();
+        Path file = SettingsFile.create(root, opt.host, opt.user, opt.key);
+        String probe = "java -jar device-ssh-guard.jar --host " + opt.host;
+        out.println("Created " + file);
+        out.println("Next:");
+        if (opt.key == null) {
+            out.println("  1. Open that file and set DSG_SSH_KEY (safer) or DSG_PASSWORD.");
+        } else {
+            out.println("  1. Only if your key has a passphrase, set DSG_KEY_PASSPHRASE in that file.");
+        }
+        out.println("  2. " + probe + " probe");
+        out.println("     This shows the device's fingerprint and stops. Compare it with the device.");
+        out.println("  3. " + probe + " --accept-new probe");
+    }
+
+    /** The released version, or "dev" when not run from the JAR. */
+    static String version() {
+        String v = DeviceSshGuard.class.getPackage().getImplementationVersion();
+        return v == null ? "dev" : v;
+    }
+
+    /** The JAR does not contain the documents, so messages link to the ones for this version. */
+    static String docs(String page) {
+        String v = version();
+        return "https://github.com/batkulwarsanket-dotcom/device-ssh-guard/blob/"
+                + (v.matches("[0-9]+(\\.[0-9]+)+") ? "v" + v : "main") + "/docs/" + page;
+    }
+
+    private static String wrap(String text) {
+        return "  " + text.replaceAll("(.{1,76})( |$)", "$1\n  ").stripTrailing();
     }
 
     private static boolean isHelp(String a) {
@@ -242,24 +269,29 @@ public final class DeviceSshGuard {
     static void usage(PrintStream out) {
         out.println("""
                 device-ssh-guard: safer SSH commands and file uploads for embedded Linux devices
-                Settings: .device-ssh-guard/secrets/<host>.local.env
 
-                Usage:
-                  device-ssh-guard probe
-                  device-ssh-guard exec [--sudo] [--timeout SEC] -- <command>
-                  device-ssh-guard remove --remote <path>
-                  device-ssh-guard service restart <name> --confirm-service
-                  device-ssh-guard reboot --confirm-reboot
-                  device-ssh-guard upload --local <file> --remote <path>
-                  device-ssh-guard download --remote <path> --local <file> [--overwrite]
+                First time:
+                  init --host ADDRESS --user NAME [--key FILE]   create the settings file for a device
+                  commands                                       list what exec accepts
+                  --version
+
+                Usage: java -jar device-ssh-guard.jar --host ADDRESS <command>, where the command is one of:
+                  probe
+                  exec [--sudo] [--timeout SEC] -- <command>
+                  remove --remote <path>
+                  service restart <name> --confirm-service
+                  reboot --confirm-reboot
+                  upload --local <file> --remote <path>
+                  download --remote <path> --local <file> [--overwrite]
 
                 Global:
+                  --host ADDRESS    device to use (or set DSG_HOST)
                   --repo-root DIR   folder that holds .device-ssh-guard (default: current)
-                  --env FILE        override .local.env
+                  --env FILE        use this settings file
                   --accept-new      store a host key you have checked (default: refuse)
                   --trust-changed   accept changed host keys (default off)
 
-                Safety (see docs/SAFETY.md): exec only accepts read-only commands. Writes are limited to /tmp and small files in the home folder (DSG_HOME_DIR).
+                Safety: exec only accepts read-only commands. Writes are limited to /tmp and small files in the home folder.
                   --dry-run             run the offline safety checks only, send nothing
                   --allow-write DIR     also allow DIR under /data for this command (e.g. /data/my-app)
                   --confirm-reboot      required by reboot
@@ -269,7 +301,13 @@ public final class DeviceSshGuard {
     }
 
     static final class CliOptions {
+        static final List<String> COMMANDS = List.of("probe", "exec", "upload", "download", "remove", "service", "reboot",
+                "init", "commands", "version");
+
         String command;
+        String host;
+        String user;
+        String key;
         String remoteCommand;
         boolean sudo;
         int timeoutSec = 60;
@@ -355,6 +393,22 @@ public final class DeviceSshGuard {
                     o.envFile = Path.of(need(args, ++i, "--env"));
                     continue;
                 }
+                if ("--host".equals(a)) {
+                    o.host = need(args, ++i, "--host");
+                    continue;
+                }
+                if ("--user".equals(a)) {
+                    o.user = need(args, ++i, "--user");
+                    continue;
+                }
+                if ("--key".equals(a)) {
+                    o.key = need(args, ++i, "--key");
+                    continue;
+                }
+                if ("--version".equals(a)) {
+                    positional.add("version");
+                    continue;
+                }
                 if ("--local".equals(a)) {
                     o.local = Path.of(need(args, ++i, "--local"));
                     continue;
@@ -372,7 +426,7 @@ public final class DeviceSshGuard {
                 return o;
             }
             if (positional.isEmpty()) {
-                throw new IllegalArgumentException("Missing command (probe|exec|upload|download|remove|service|reboot).");
+                throw new IllegalArgumentException("No command was given. Commands: " + String.join(", ", COMMANDS));
             }
             o.command = positional.get(0).toLowerCase(Locale.ROOT);
             if ("service".equals(o.command)) {
@@ -386,7 +440,39 @@ public final class DeviceSshGuard {
             } else if ("exec".equals(o.command) && positional.size() > 1) {
                 o.remoteCommand = String.join(" ", positional.subList(1, positional.size()));
             }
+            o.requireComplete(positional.size(), !afterDash.isEmpty());
             return o;
+        }
+
+        /** Finds every mistake in the command line before the settings are read or the device is contacted. */
+        private void requireComplete(int words, boolean dashText) {
+            if (!COMMANDS.contains(command)) {
+                throw new IllegalArgumentException("Unknown command: " + command + ". Commands: " + String.join(", ", COMMANDS));
+            }
+            if (dashText && !"exec".equals(command)) {
+                throw new IllegalArgumentException("Only exec takes a command after --");
+            }
+            if (words > 1 && !"exec".equals(command) && !"service".equals(command)) {
+                throw new IllegalArgumentException(command + " takes no extra words; use the options shown by --help");
+            }
+            if (!"init".equals(command) && (user != null || key != null)) {
+                throw new IllegalArgumentException("--user and --key are only for init; other commands use the settings file");
+            }
+            switch (command) {
+                case "exec" -> require(remoteCommand != null && !remoteCommand.isBlank(), "exec requires a command after --");
+                case "upload" -> require(local != null && remote != null, "upload requires --local and --remote");
+                case "download" -> require(local != null && remote != null, "download requires --local and --remote");
+                case "remove" -> require(remote != null, "remove requires --remote");
+                case "init" -> require(host != null && user != null, "init requires --host and --user");
+                default -> {
+                }
+            }
+        }
+
+        private static void require(boolean ok, String message) {
+            if (!ok) {
+                throw new IllegalArgumentException(message);
+            }
         }
 
         private static String need(String[] args, int i, String flag) {

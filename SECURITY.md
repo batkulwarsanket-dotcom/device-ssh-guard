@@ -8,6 +8,9 @@ Do not open a public issue.
 Include the version, the command or setup that shows the problem, and what you expected. Replace real device
 addresses, logins, serial numbers and logs with made-up values.
 
+You will get a first reply within 14 days. After a fix is released, the report is published and you are credited if you
+wish.
+
 ## Supported versions
 
 Only the latest release receives security fixes.

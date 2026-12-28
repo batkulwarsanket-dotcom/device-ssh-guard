@@ -1,0 +1,52 @@
+name: Device test report
+description: Tell us how it worked on your device
+title: "Device test: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Follow the [safe checklist](https://github.com/batkulwarsanket-dotcom/device-ssh-guard/blob/main/docs/TESTING-ON-A-DEVICE.md).
+        Leave out addresses, names, serial numbers and fingerprints.
+  - type: input
+    id: version
+    attributes:
+      label: device-ssh-guard version
+      description: Shown by --version
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Kind of device
+      description: A general description, for example "ARM gateway, Yocto Linux, BusyBox, Dropbear".
+    validations:
+      required: true
+  - type: input
+    id: computer
+    attributes:
+      label: Your operating system and Java version
+    validations:
+      required: true
+  - type: dropdown
+    id: level
+    attributes:
+      label: How far did you test?
+      options:
+        - "Level 1: read-only"
+        - "Level 2: small files in /tmp"
+        - "Level 3: flash writes, service or device restart"
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What worked, and what did not or was confusing?
+    validations:
+      required: true
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Private data
+      options:
+        - label: I removed addresses, names, serial numbers and fingerprints.
+          required: true

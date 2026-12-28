@@ -1,0 +1,67 @@
+name: Release
+
+# Runs when a version tag such as v0.3.0 is pushed. Everything is built and tested again before publishing.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Build and test
+        run: |
+          ./mvnw -B verify
+          bash scripts/integration-test.sh
+          bash scripts/busybox-dropbear-test.sh
+      - name: Check the version and prepare the files
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [ "$(java -jar target/device-ssh-guard.jar --version)" = "device-ssh-guard $version" ]
+          mkdir dist
+          cp target/device-ssh-guard.jar dist/
+          (cd dist && sha256sum device-ssh-guard.jar > device-ssh-guard.jar.sha256)
+          awk -v v="## [$version]" 'index($0, v) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > dist/notes.md
+          grep -q '[^[:space:]]' dist/notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Fetch the tested files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name dist --dir dist
+      - name: Record where the JAR was built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/device-ssh-guard.jar
+      - name: Publish as a test version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --title "$GITHUB_REF_NAME (test version)" --notes-file dist/notes.md \
+            dist/device-ssh-guard.jar dist/device-ssh-guard.jar.sha256
